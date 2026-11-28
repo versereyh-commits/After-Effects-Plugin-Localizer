@@ -7,7 +7,7 @@ user out or leave the assistant dead:
   from here, where no patch can touch it. It is never offered otherwise.
 runtime, patch_check and this file cannot be patched. Native DLLs cannot be changed this way."""
 from __future__ import annotations
-import atexit,ctypes,importlib.abc,importlib.util,os,runpy,shutil,sys,time,json,hashlib,uuid
+import atexit,ctypes,importlib.abc,importlib.machinery,importlib.util,os,runpy,shutil,sys,time,json,hashlib,uuid
 from pathlib import Path
 from runtime import asset_root,data_root,write_json_atomic
 
@@ -21,11 +21,17 @@ def source_folder()->Path:
     bundled=asset_root()/'source'
     return bundled if bundled.is_dir() else Path(__file__).resolve().parent
 
+class FreshLoader(importlib.machinery.SourceFileLoader):
+    """Always compiles the patch file itself. The bytecode cache trusts mtime (whole seconds) plus size, so a patch
+    undone or rewritten within the same second with text of the same length would load the old code."""
+    def path_stats(self,path):raise OSError('patch modules are not cached')
+
 class PatchFinder(importlib.abc.MetaPathFinder):
     def __init__(self,root:Path):self.root=root
     def find_spec(self,name,path=None,target=None):
         file=self.root/f'{name}.py'
-        return importlib.util.spec_from_file_location(name,file) if '.' not in name and name not in NOT_PATCHABLE and file.is_file() else None
+        if '.' in name or name in NOT_PATCHABLE or not file.is_file():return None
+        return importlib.util.spec_from_file_location(name,file,loader=FreshLoader(name,str(file)))
 
 def instance_tag()->str:
     """Tells copies of the program with different data folders apart. One data folder, one running copy."""

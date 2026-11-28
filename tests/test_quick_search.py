@@ -435,7 +435,7 @@ class FollowUpTests(GuiCase):
         key=parameter_names.identity('E','p');gone=parameter_names.identity('E','q')
         rows=[dict(id=key,effectMatchName='E',matchName='p',name='Size',pfName='Size',address=1,guid='ab'*16,parent=9)]
         session=parameter_names.ParameterSession();session.path=Path(self.temp.name)/'ps.json'
-        with patch.object(parameter_names,'ParameterCatalog',lambda p:SimpleNamespace(rows=lambda **kw:[dict(r) for r in rows])),             patch.object(parameter_names,'_host_names',lambda p,strict=True:{key:[rows[0]['name']]}),patch.object(parameter_names,'_process_lock',lambda:nullcontext()),             patch.object(session,'process',lambda:nullcontext(SimpleNamespace(pid=1,creation_time=2))),             patch.object(parameter_names,'run_native',lambda p,ops:(rows[0].update(name=ops[0]['after']),{'changed':len(ops)})[1]):
+        with patch.object(parameter_names,'ParameterCatalog',lambda p:SimpleNamespace(rows=lambda **kw:[dict(r) for r in rows])),             patch.object(parameter_names,'_host_names',lambda p,strict=True,only=None:{key:[rows[0]['name']]}),patch.object(parameter_names,'_process_lock',lambda:nullcontext()),             patch.object(session,'process',lambda:nullcontext(SimpleNamespace(pid=1,creation_time=2))),             patch.object(parameter_names,'run_native',lambda p,ops:(rows[0].update(name=ops[0]['after']),{'changed':len(ops)})[1]):
             with self.assertRaises(ValueError):session.apply({key:'大小',gone:'别的'})
             self.assertEqual(session.apply({key:'大小',gone:'别的'},skip_missing=True)['parameters'],1)
     def test_the_add_carries_the_name_ae_shows(self):

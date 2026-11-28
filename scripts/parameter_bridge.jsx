@@ -14,12 +14,17 @@
         rows.sort(function(a,b){return a.index-b.index;});return {compId:c.id,layers:rows};
     }
     function selectionJson(s){var rows=[];for(var i=0;i<s.layers.length;i++){var l=s.layers[i];rows.push('{"index":'+l.index+',"id":'+l.id+',"name":'+quoted(l.name)+'}');}return '{"compId":'+s.compId+',"layers":['+rows.join(',')+']}';}
+    // request.effects (writes and restores): only these effects' parameters are listed. Reading every parameter of a
+    // large project keeps AE busy for a long time; the other effects are not needed for the write.
+    var effectFilter=null;
+    if(request.effects instanceof Array){effectFilter={};for(var fi=0;fi<request.effects.length;fi++)effectFilter['m'+request.effects[fi]]=true;}
     function collectParameters(layer){
         if(!permitted())throw new Error('请求已取消');
         var effects=layer.property('ADBE Effect Parade');if(!effects)return;
         for(var effectIndex=1;effectIndex<=effects.numProperties;effectIndex++){
             if(!permitted())throw new Error('请求已取消');
             var effect=effects.property(effectIndex);
+            if(effectFilter&&!effectFilter['m'+effect.matchName])continue;
             for(var paramIndex=1;paramIndex<=effect.numProperties;paramIndex++){
                 var param=effect.property(paramIndex);
                 if(param.name)result.parameters.push({id:'['+quoted(effect.matchName)+','+quoted(param.matchName)+']',name:String(param.name)});

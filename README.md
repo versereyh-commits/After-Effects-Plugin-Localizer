@@ -1,6 +1,6 @@
 # AE汉化工具（After Effects Plugin Localizer）
 
-当前版本 **1.4.3**：[下载安装包](https://github.com/versereyh-commits/After-Effects-Plugin-Localizer/releases/latest)。新增内嵌 AI 助手（右下角的小圆球），Ctrl+Shift+空格 也会汉化选中图层的下拉选项。
+当前版本 **1.4.4**：[下载安装包](https://github.com/versereyh-commits/After-Effects-Plugin-Localizer/releases/latest)。修复下拉选项在 AE 里换选项后无法再汉化的问题；大工程里应用参数名和下拉选项时只让 AE 列出相关效果，减少卡住和超时。
 
 把 After Effects 里的**效果名称**、**效果分类名**和**参数名称**实时改成中文的 Windows 小工具；从 1.4.0 起也能汉化第三方**面板（CEP 扩展）和明文 JSX 脚本**的界面文字。
 

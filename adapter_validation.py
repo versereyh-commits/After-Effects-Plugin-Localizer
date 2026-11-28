@@ -5,7 +5,7 @@ import json,shutil,time,uuid,threading
 from ae_profiles import trial_adapter,match_encoding
 from adapter_resolver import CatalogMismatch,Resolver,registry_layout,host_text
 from adapter_host import HostBridge
-from parameter_names import bridge_root,ParameterSession,ParameterCatalog,identity,_host_names,run_native,module_read_blocked
+from parameter_names import bridge_root,ParameterSession,ParameterCatalog,identity,_host_names,run_native,module_read_blocked,native_codec_failure
 from live_names import NameSession,read_live,_save
 from local_adapters import save_validated
 from local_adapters import profile_data
@@ -58,9 +58,10 @@ class ValidationRun:
         """Why the helper's module and encoding check failed: a stalled module read it gave up (after 10 s) is named,
         and an outside look at AE (rewritten file APIs, foreign modules) is saved as a diagnostic and summarized."""
         import ae_environment
+        reason=module_read_blocked(asked) or native_codec_failure(asked) or '原生结构或编码核验失败，未开始中文写入'
         environment=ae_environment.scan(p);found=ae_environment.summary(environment)
-        path=write_diagnostic('ae-environment',{'aeVersion':self.bridge.version,'helperFailed':True,**environment})
-        return (module_read_blocked(asked) or '原生结构或编码核验失败，未开始中文写入')+(f'。{found}' if found else '')+(f'；诊断记录：{path}' if path else '')
+        path=write_diagnostic('ae-environment',{'aeVersion':self.bridge.version,'helperFailed':True,'nativeFailure':reason,**environment})
+        return reason+(f'。{found}' if found else '')+(f'；诊断记录：{path}' if path else '')
     def run(self,progress=None):
         """Requires the selected AE ready with an empty project. No user projects are closed."""
         self.bridge.progress=progress

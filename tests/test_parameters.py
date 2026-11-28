@@ -22,7 +22,7 @@ class ParameterTests(unittest.TestCase):
                 if 'beforeDisplay' in op:self.assertEqual(row['name'],op['beforeDisplay'])
                 row['pfName']=op.get('afterPf',op['after']);row['name']=op['after']
             return {'changed':len(operations)}
-        def host_names(p):
+        def host_names(p,strict=True,only=None):
             result={}
             for row in self.rows:result.setdefault(row['id'],[]).append(row.get('hostName',row['name']))
             return result
@@ -31,7 +31,7 @@ class ParameterTests(unittest.TestCase):
         self.session=names.ParameterSession()
     # quick_search's fast path: the cached structure is used only while it holds every instance AE shows.
     def fast_host(self,extra=()):
-        def host_names(p,strict=True):
+        def host_names(p,strict=True,only=None):
             result={}
             for row in self.rows:
                 if not row.get('copy'):result.setdefault(row['id'],[]).append(row['name'])
@@ -312,7 +312,7 @@ class TimeoutDiagnosticTests(unittest.TestCase):
         self.assertIsNone(details['nativeStep'])
     def test_native_steps_match_the_helper(self):
         source=(Path(names.__file__).parent/'native'/'ae_parameters.c').read_text(encoding='utf8')
-        self.assertEqual(set(re.findall(r'step\("(\w+)"\)',source))|set(re.findall(r'"(codec\w+)"',source)),set(names.NATIVE_STEPS))
+        self.assertEqual(set(re.findall(r'step\("(\w+)"\)',source))|set(re.findall(r'"(codec\w+)"',source)),set(names.NATIVE_STEPS)-{'codecRefused'})
     def test_the_bridge_script_marks_each_step(self):
         source=(Path(names.__file__).parent/'scripts'/'parameter_bridge.jsx').read_text(encoding='utf8')
         marked=set(re.findall(r"stage\('(\w+)'\)",source))

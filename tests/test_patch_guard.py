@@ -47,6 +47,12 @@ class Trial(Base):
         self.kept();self.start();self.assertEqual(self.value(),2);self.assertEqual(patch_loader.notice,'');self.assertEqual(self.asked,[])
     def test_undoing_a_new_patch_returns_to_the_one_last_kept(self):
         self.kept();self.patched(3,2);self.good_start();self.assertEqual(self.value(),3);self.clean_exit();self.start();self.assertEqual(self.value(),2);self.assertEqual(patch_loader.active(),['modx'])
+    def test_a_same_size_rewrite_in_the_same_second_loads_the_new_text(self):
+        # The bytecode cache only compares whole-second mtime and size; patches must never come from it.
+        self.patched();self.good_start();self.assertEqual(self.value(),2)
+        file=patch_loader.folder('9.9')/'modx.py';stat=file.stat()
+        file.write_text(file.read_text(encoding='utf8').replace('VALUE=2','VALUE=3'),encoding='utf8');os.utime(file,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+        self.assertEqual(self.value(),3);self.assertFalse(list(patch_loader.folder('9.9').rglob('*.pyc')))
     def test_undone_version_can_still_be_looked_at(self):
         self.patched();self.good_start();self.clean_exit();self.start();aside=next((self.root/'data'/'patches').glob('9.9.disabled-*'));self.assertIn('VALUE=2',(aside/'modx.py').read_text(encoding='utf8'))
     def test_a_trial_start_that_fails_is_undone_without_asking(self):

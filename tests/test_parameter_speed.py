@@ -24,6 +24,21 @@ class SpeedTests(unittest.TestCase):
         with patch.object(n,'run_native',return_value={'projectToken':'project','parameters':one+one}):n._host_names(self.p,strict=False)
         self.assertIn(self.key,n._cache);self.assertEqual(n._shape_context[self.key],trusted)
         self.host(one+one);self.assertNotIn(self.key,n._cache)
+    def test_a_write_lists_only_its_own_effects(self):
+        # A large project's full parameter listing froze AE (user report): writes ask AE for just their effects.
+        other=n.identity('fy','q');one=[{'id':self.param,'name':'a'}];both=one+[{'id':other,'name':'b'}]
+        self.host(both);n._cache[self.key]={100}
+        with patch.object(n,'run_native',return_value={'projectToken':'project','parameters':both}) as native:
+            # An older extension ignores the filter: the other effect is dropped here, and it is not compared.
+            self.assertEqual(n._host_names(self.p,only={'fx'}),{self.param:['a']})
+        self.assertEqual(native.call_args.kwargs['effects'],{'fx'});self.assertIn(self.key,n._cache)
+        self.assertEqual(n._shape_context[self.key],n._name_signature({self.param:['a'],other:['b']}))
+        with patch.object(n,'run_native',return_value={'projectToken':'project','parameters':one+one}):n._host_names(self.p,only={'fx'})
+        self.assertNotIn(self.key,n._cache) # a copy of the written effect still drops the structure
+        self.assertEqual(n._shape_context[self.key],n._name_signature({self.param:['a','a'],other:['b']}))
+    def test_the_bridge_script_honours_the_effect_filter(self):
+        source=(Path(n.__file__).parent/'scripts'/'parameter_bridge.jsx').read_text(encoding='utf8')
+        self.assertIn("if(effectFilter&&!effectFilter['m'+effect.matchName])continue;",source)
     def test_read_without_structure_records_shape_like_a_write(self):
         with patch.object(n,'run_native',return_value={'projectToken':'project','parameters':[{'id':self.param,'name':'n'}]}):n._host_names(self.p,strict=False)
         self.assertEqual(n._shape_context[self.key],((self.param,1),))

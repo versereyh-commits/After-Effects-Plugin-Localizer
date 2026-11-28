@@ -1,7 +1,7 @@
 """Guarded PF popup choices. Logical recovery history survives undo and project switches."""
 from pathlib import Path
 import ctypes as C,json,struct,time
-from parameter_names import ParameterCatalog,_host_names,_selected_names,_project_context,run_native,MBI,split_identity,record_read_timing
+from parameter_names import ParameterCatalog,_host_names,_selected_names,_project_context,run_native,MBI,split_identity,record_read_timing,_effects_of
 from live_names import current_process,_lock,_process_lock,_save
 from runtime import data_root,file_version
 from host_identity import target,same,running_pids,valid,query
@@ -137,10 +137,17 @@ class PopupSession:
         if actual:
             for row in self._records(p,catalog,actual,progress):items.setdefault(row['id'],[]).append(row)
         for key,rows in items.items():
-            contents={r['text'] for r in rows}
-            if len(contents)!=1:continue # Mixed/undo copies need a clean, explicit restore first.
-            text=next(iter(contents));entry=d['entries'].get(key)
-            if entry and text not in [entry['original'],*entry['variants']]:continue
+            contents={r['text'] for r in rows};entry=d['entries'].get(key)
+            known={entry['original'],*entry['variants']} if entry else set()
+            if len(contents)!=1:
+                # Choosing another option after a write makes AE (or the plugin) hand out fresh copies with the original
+                # text beside ours. Only texts this session wrote are accepted; shown as the original so it is written
+                # again. Mixed copies with no record of ours stay hidden.
+                if not entry or contents-known:continue
+                text=entry['original']
+            else:
+                text=next(iter(contents))
+                if entry and text not in known:continue
             original=entry['original'] if entry else text
             public.append({'id':key,'effectMatchName':rows[0]['effectMatchName'],'name':rows[0]['name'],'original':original,'current':text,'options':[s.rstrip() for s in choices(original)],'currentOptions':[s.rstrip() for s in choices(text)],'capacity':len(original.encode(catalog.profile.encoding)),'encoding':catalog.profile.encoding,'instances':len(actual.get(key,[]))})
         return sorted(public,key=lambda r:r['id'])
@@ -148,11 +155,13 @@ class PopupSession:
         if cancelled and cancelled():raise RuntimeError('操作已取消')
         with _lock,_process_lock(),self.process() as p:
             if binding and not same(binding.get('host'),target(p)):raise RuntimeError('AE 会话发生变化，请重新读取下拉选项')
-            catalog=ParameterCatalog(p);require_support(p,catalog.profile);actual=_host_names(p)
-            token=_project_context[(p.pid,p.creation_time)]
-            if binding and binding.get('projectToken')!=token:raise RuntimeError('工程已变化，请重新读取下拉选项')
+            catalog=ParameterCatalog(p);require_support(p,catalog.profile)
             d=self._journal_for(p);wanted=set(d['entries']) if restore and values is None else set(values or {})
             if not wanted:return {'changed':0,'parameters':0,'pending':0}
+            # Only the effects being written are listed by AE (a full listing of a large project froze AE).
+            effects=_effects_of(wanted);actual=_host_names(p,only=effects)
+            token=_project_context[(p.pid,p.creation_time)]
+            if binding and binding.get('projectToken')!=token:raise RuntimeError('工程已变化，请重新读取下拉选项')
             started=time.perf_counter()
             def grouped(records):
                 found={}
@@ -197,7 +206,7 @@ class PopupSession:
                 if result.get('error'):raise RuntimeError('下拉选项操作未完成，恢复记录已保留：'+result['error'])
             written=time.perf_counter()
             # Read back live from the structures just scanned: addresses and text come from AE now, and none are kept.
-            latest=ParameterCatalog(p);require_support(p,latest.profile);after_actual=_host_names(p)
+            latest=ParameterCatalog(p);require_support(p,latest.profile);after_actual=_host_names(p,only=effects)
             if _project_context[(p.pid,p.creation_time)]!=token:raise RuntimeError('写入后工程发生变化，恢复记录已保留')
             verified=self._records(p,latest,after_actual,progress)
             for key,e in changes.items():

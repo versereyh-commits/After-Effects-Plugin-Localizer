@@ -235,7 +235,7 @@ def read_parameters(rescan=False,progress=None,expected_image=None,scope='projec
             # The structure scan always covers the whole AE process, so a new
             # selection reuses it. Before any scan (no structure yet, or another
             # project) take the project-wide shape too, so writes can trust it.
-            if actual and (_project_context.get(key)!=info['projectToken'] or key not in _cache):_host_names(p)
+            if actual and (_project_context.get(key)!=info['projectToken'] or key not in _cache):_host_names(p,only=_effects_of(actual))
         else:actual=_host_names(p,strict=False)
         host_ms=(time.perf_counter()-host_start)*1000
         metrics={'event':'read','readId':uuid.uuid4().hex,'readScope':scope,'setupMs':setup_ms,'hostMs':host_ms,'modulesMs':0.0,'matchPoolMs':0.0,'scanMs':0.0,'treeMs':0.0,'scanCount':0,'mode':'空范围' if scope=='selected' else '空工程'}
@@ -257,7 +257,7 @@ def read_parameters(rescan=False,progress=None,expected_image=None,scope='projec
             if missing and not scanned:
                 # A newly added effect type: record the project shape this scan
                 # is trusted for, then scan once.
-                if scope=='selected':_host_names(p)
+                if scope=='selected':_host_names(p,only=_effects_of(actual))
                 else:_shape_context[key]=_name_signature(actual)
                 if progress:progress('出现新的效果类型，重新扫描……')
                 rows=catalog.rows(True,progress);catalog.timings['mode']='出现新的效果类型，重新扫描';scanned=True
@@ -310,7 +310,9 @@ NATIVE_STEPS={'hashFLT':('读取 FLT.dll 计算哈希','读取 AE 自身模块�
               'hashTDB':('读取 TDB.dll 计算哈希','读取 AE 自身模块文件时没有返回，可能被安全软件或其他程序拦截了文件读取；'),
               'hashU':('读取 U.dll 计算哈希','读取 AE 自身模块文件时没有返回，可能被安全软件或其他程序拦截了文件读取；'),
               'checks':('核对模块结构与指令',''),'codecCall':('调用 AE 的名称编码转换函数','AE 的编码转换函数没有返回，这个 AE 版本暂不兼容；'),
-              'codecReturned':('编码核对完成',''),'codecRefused':('编码核对未通过','')}
+              'codecReturned':('编码核对完成',''),'codecRefused':('编码核对未通过',''),
+              'codecMissing':('未找到兼容的 AE 名称编码转换接口','请反馈 AE 完整版本和诊断记录；'),
+              'codecUnsupported':('AE 名称编码转换结果或字符串布局不受支持','未开始中文写入，请反馈 AE 完整版本和诊断记录；')}
 
 # Inside a module hash the helper also marks opening, mapping and hashing the file ("hashFLT:map"); "+timeout" after
 # it means the helper gave the read up after 10 s instead of holding AE ("hashFLT:hash+timeout"). "read" is 1.1.6's.
@@ -340,6 +342,14 @@ def module_read_blocked(since:float)->str:
     if not step or not step.endswith(NATIVE_TIMEOUT):return ''
     return ('辅助模块在 AE 里'+_native_detail(step)[0]+'：AE 进程里读取它自己的模块文件被拦截了（常见于安全软件或破解补丁），'
             '因此无法核对这个 AE 版本，自动适配不能继续')
+
+def native_codec_failure(since:float)->str:
+    """Only explain a fresh codec refusal; never reuse an earlier request's breadcrumb."""
+    step=_native_step(since)
+    if step not in ('codecMissing','codecUnsupported','codecRefused'):return ''
+    detail,hint=_native_detail(step)
+    return detail+'，未开始中文写入'+('；请反馈 AE 完整版本和诊断记录' if hint else '')
+
 
 def _stage(folder)->str|None:
     try:return (folder/STARTED).read_text(encoding='ascii',errors='replace').strip()[:32] or 'start'
@@ -415,7 +425,7 @@ def cleanup_once(parent):
     now=time.monotonic()
     if now>=_cleanup_due.get(parent,0):_cleanup_due[parent]=now+CLEANUP_EVERY;cleanup_requests(parent)
 
-def run_native(p,operations,timeout=25,action='labels',project_token=None,scope=None):
+def run_native(p,operations,timeout=25,action='labels',project_token=None,scope=None,effects=None):
     if scope is not None and (scope not in ('selected','project') or action not in ('catalog','selection')):raise ValueError('读取范围不能用于写入请求')
     # With the background extension loaded in AE (cep_bridge) the request goes through the folder it watches:
     # no second AfterFX.exe, so AE keeps its window state and focus. Otherwise -- or when the extension does not
@@ -458,6 +468,7 @@ def run_native(p,operations,timeout=25,action='labels',project_token=None,scope=
     request={'targetHost':expected,'identityHelper':identity_helper.as_posix(),'action':action,'requestId':folder.name,'hostVersion':profile.host_version if profile else None,'projectToken':project_token if project_token is not None else _project_context.get((p.pid,getattr(p,'creation_time',None))),'operations':operations,'output':output.as_posix(),'permit':permit.as_posix(),'expires':int((time.time()+timeout-2)*1000),'helper':helper.as_posix() if helper else ''}
     write_json_atomic(folder/'owner.json',{'expires':request['expires'],'targetHost':expected})
     if scope is not None:request['readScope']=scope
+    if effects is not None:request['effects']=sorted(effects)
     if trial_projects():request['qaProjects']=list(trial_projects())
     if profile is not None and (profile.native_dynamic or action=='popups'):
         if action=='popups' and not profile.codec_sha:
@@ -582,11 +593,21 @@ def _selected_names(p,action='catalog'):
     if names and not layers:raise RuntimeError('空选择返回了参数，已拒绝')
     return names,info
 
-def _host_names(p,strict=True):
+def _effects_of(keys)->set:return {split_identity(k)[0] for k in keys}
+
+def _effect_of(entry):
+    try:return split_identity(entry[0])[0]
+    except (TypeError,ValueError,IndexError):return None
+def _shape_part(signature,effects):return tuple(x for x in signature if _effect_of(x) in effects)
+
+def _host_names(p,strict=True,only=None):
     """Current project-wide names. strict (writes/restores): any instance-count
     change drops the structure cache. Reads pass strict=False and instead check
-    that every parameter type is covered (read_parameters)."""
-    result=run_native(p,[],action='catalog')
+    that every parameter type is covered (read_parameters).
+    only (a set of effect match names): AE lists just these effects' parameters, project-wide. A large project otherwise
+    keeps AE busy for a long time (user report: it froze). The shape check then covers only these effects."""
+    if only is not None:only=set(only)
+    result=run_native(p,[],action='catalog',effects=only)
     if result.get('error'):raise RuntimeError('AE 实际参数名称读取失败：'+result['error'])
     token=result.get('projectToken')
     if not isinstance(token,str) or not token:raise RuntimeError('AE 工程身份回读不完整，未执行写入')
@@ -600,13 +621,17 @@ def _host_names(p,strict=True):
         split_identity(row['id'])
         if not isinstance(row['name'],str):raise RuntimeError('AE 参数名称回读格式错误')
         names.setdefault(row['id'],[]).append(row['name'])
+    # An older signed extension ignores the filter and lists everything: keep only what was asked for.
+    if only is not None:names={k:v for k,v in names.items() if split_identity(k)[0] in only}
     signature=_name_signature(names)
     # _shape_context keeps the shape the cached scan was trusted for; a read
     # that reuses the cache must not move it, or a later write would miss the change.
     if strict or key not in _cache:
-        if key in _shape_context and _shape_context[key]!=signature:
+        old=_shape_context.get(key)
+        if old is not None and (old if only is None else _shape_part(old,only))!=signature:
             _cache.pop(key,None);_scan_reason[key]='参数或实例变化，重新扫描'
-        _shape_context[key]=signature
+        # A filtered look replaces just its own effects in the remembered shape.
+        _shape_context[key]=signature if only is None or old is None else tuple(sorted([x for x in old if isinstance(x,tuple) and _effect_of(x) not in only]+list(signature)))
     return names
 
 class FastMiss(RuntimeError):
@@ -651,7 +676,7 @@ class ParameterSession:
                 if bad:raise ValueError(encoding_problem(bad,encoding,'参数译名')[0])
             if any(len(name.encode(encoding))>31 for name in names.values()):raise ValueError('译名超过当前 AE 名称缓冲区容量')
             full=not fast if full is None else full
-            actual=_host_names(p,strict=False) if fast else _host_names(p);rows=[r for r in catalog.rows(rescan=rescan,progress=progress,full=full) if r['id'] in actual];journal=self.journal()
+            effects=_effects_of(names);actual=_host_names(p,strict=False,only=effects) if fast else _host_names(p,only=effects);rows=[r for r in catalog.rows(rescan=rescan,progress=progress,full=full) if r['id'] in actual];journal=self.journal()
             scanned=lambda:bool(getattr(catalog,'timings',{}).get('scanCount'))
             if fast and any(sum(1 for r in rows if r['id']==key)<len(actual.get(key,())) for key in names):raise FastMiss('缓存结构里没有找到全部实例',scanned())
             if (journal.get('pid'),journal.get('creationTime'))!=(p.pid,p.creation_time):journal={'schemaVersion':1,'entries':{}}
@@ -709,7 +734,7 @@ class ParameterSession:
             if not operations:return {'changed':0,'parameters':len(names),'unchanged':len(unchanged),**skipped}
             result=run_native(p,operations)
             if result.get('error'):raise RuntimeError('参数应用未完成，恢复记录已保留：'+result['error'])
-            after=_host_names(p,strict=False) if fast else _host_names(p)
+            after=_host_names(p,strict=False,only=effects) if fast else _host_names(p,only=effects)
             if any(not after.get(k) or any(v!=name for v in after[k]) for k,name in names.items()):
                 if fast:_save(self.path,journal);raise FastMiss('回读仍有实例未改名',scanned())
                 raise RuntimeError('参数更名回读不一致，恢复记录已保留')
@@ -732,7 +757,7 @@ class ParameterSession:
             with self.process() as p:
                 if (journal.get('pid'),journal.get('creationTime'))!=(p.pid,p.creation_time):
                     _save(self.path,{'schemaVersion':1,'entries':{}});return {'restored':0,'oldProcessEnded':True}
-                catalog=ParameterCatalog(p);actual=_host_names(p);rows=[r for r in catalog.rows(progress=progress,full=True) if r['id'] in actual];operations=[];present=set()
+                catalog=ParameterCatalog(p);actual=_host_names(p,only=_effects_of(wanted));rows=[r for r in catalog.rows(progress=progress,full=True) if r['id'] in actual];operations=[];present=set()
                 for row in rows:
                     key=row['id']
                     if key not in wanted:continue
@@ -743,7 +768,7 @@ class ParameterSession:
                 if operations:
                     result=run_native(p,operations)
                     if result.get('error'):raise RuntimeError('参数恢复未完成，记录已保留：'+result['error'])
-                after=_host_names(p)
+                after=_host_names(p,only=_effects_of(wanted))
                 for key in present:
                     if not after.get(key) or any(name!=journal['entries'][key]['original'] for name in after[key]):raise RuntimeError('参数恢复回读不一致，记录已保留')
                 # Keep absent effects for later: an undo or a project switch may bring them back.

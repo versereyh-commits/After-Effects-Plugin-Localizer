@@ -1,7 +1,7 @@
 from __future__ import annotations
 import sys
 import patch_loader
-APP_VERSION='1.4.3'
+APP_VERSION='1.4.4'
 # Before anything else is imported: a module the assistant corrected on this computer replaces the built-in one.
 if __name__=='__main__' and '--selftest-tls' not in sys.argv:patch_loader.install(APP_VERSION);patch_loader.run_main_override()
 from pathlib import Path

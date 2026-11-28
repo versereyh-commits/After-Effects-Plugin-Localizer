@@ -67,7 +67,7 @@ class SessionTests(unittest.TestCase):
         self.profile=SimpleNamespace(flt_sha=pop.HASHES[0],tdb_sha=pop.HASHES[1],codec_sha=pop.HASHES[2],encoding='utf8')
         self.key=identity('BCC VR Flicker Fixer','Method');self.rows=[dict(id=self.key,effectMatchName='BCC VR Flicker Fixer',name='Method',pfName='Method',text=ORIGINAL,address=n,guid='ab'*16,parent=100,pointer=n+50,flags=0xa42,default=1,value=1) for n in (1000,2000)]
         self.calls=[];self.token='project';self.shape=1
-        def host(p):
+        def host(p,strict=True,only=None):
             pop._project_context[(3,4)]=self.token
             return {self.key:['Method']*self.shape} if self.shape else {}
         def run(p,ops,**kw):
@@ -174,6 +174,15 @@ class SessionTests(unittest.TestCase):
         records.assert_not_called()
     def test_mixed_options_not_offered(self):
         self.rows[1]['text']='Other|Different|External'
+        self.assertEqual(self.binding()['parameters'],[])
+    def test_choosing_another_option_after_a_write_can_be_written_again(self):
+        # AE handed out a fresh copy with the original text beside the translated ones (reported by a user).
+        self.apply();self.rows.append(dict(self.rows[0],address=3000,pointer=3050,text=ORIGINAL));self.shape=3
+        shown=self.binding()['parameters'];self.assertEqual(len(shown),1);self.assertEqual(shown[0]['currentOptions'],ORIGINAL.split('|'))
+        count=len(self.calls);self.session.apply({self.key:VALUES},self.binding())
+        self.assertEqual([op['address'] for op in self.calls[count]],[hex(3000)]);self.assertEqual(len({r['text'] for r in self.rows}),1)
+    def test_mixed_copies_without_our_record_stay_hidden(self):
+        self.rows[1]['text']=pop.pack_translation(ORIGINAL,VALUES)
         self.assertEqual(self.binding()['parameters'],[])
     def test_snapshot_cannot_authorize_changed_original(self):
         b=self.binding()

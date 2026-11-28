@@ -26,7 +26,15 @@ typedef struct {const char *flt,*tdb;uintptr_t root,vector;int named_vector,lega
 #define WSTR(alloc) "?$basic_string@_WU?$char_traits@_W@std@@" alloc "@std@@"
 #define ALLOC_NEW "U?$STLAllocator@_W@allocator@dvacore@@"
 #define ALLOC_2018 "V?$STLAllocator@_W@SmallBlockAllocator@utility@dvacore@@"
-static FARPROC host_proc(HMODULE module,const char *name,const char *name_2018){FARPROC f=GetProcAddress(module,name);return f?f:GetProcAddress(module,name_2018);}
+/* Some intermediate builds export SBAAllocator instead. This only adds exact symbol lookup;
+   it does not qualify the build or bypass string-layout checks. */
+#define ALLOC_SBA "U?$SBAAllocator@_W@allocator@dvacore@@"
+static FARPROC host_proc(HMODULE module,const char *name,const char *name_2018,const char *name_sba){
+    if(!module)return NULL;
+    FARPROC f=GetProcAddress(module,name);
+    if(!f)f=GetProcAddress(module,name_2018);
+    return f?f:GetProcAddress(module,name_sba);
+}
 static const Adapter adapters[]={
  {"68b229950e95dedf630f5d09653715268e8beba4830590433abe7cb58e78a357","8e1ea3d5e08d91dd25e899d43e0ad69a525b161716bb4c29250e3711b2591c80",0xc8e80,0x220,0,0,0x228},
  {"a4896d34e20f1fb08ba9afd0fc6e428081bd51dba6abb39e87aa6342c973a183","6d8f80729ef02538415bb6578399cee667101b6c218ea73d85d74357558b660e",0xce2f0,0x220,0,1,0x228},
@@ -188,10 +196,12 @@ static int primary_root(HMODULE f,uintptr_t root) {
     if(c[0]!=1||c[1]!=0||c[5]!=col-(uintptr_t)f||!module_range(f,c[3],64))return 0;
     return !memcmp((void*)((uintptr_t)f+c[3]+16),".?AVFLT_FCSeqSpec@@",19);
 }
+static const char *codec_failure;
 static int codec_probe(HMODULE u) {
+    codec_failure="codecUnsupported";
     typedef WideString *(*Convert)(WideString*,const char*);
-    Convert convert=(Convert)host_proc(u,"?U_MBToUTF16String@@YA?AV" WSTR(ALLOC_NEW) "PEBD@Z","?U_MBToUTF16String@@YA?AV" WSTR(ALLOC_2018) "PEBD@Z");
-    if(!convert)return 0;
+    Convert convert=(Convert)host_proc(u,"?U_MBToUTF16String@@YA?AV" WSTR(ALLOC_NEW) "PEBD@Z","?U_MBToUTF16String@@YA?AV" WSTR(ALLOC_2018) "PEBD@Z","?U_MBToUTF16String@@YA?AV" WSTR(ALLOC_SBA) "PEBD@Z");
+    if(!convert){codec_failure="codecMissing";return 0;}
     /* A short, valid UTF-8 sequence which also forms valid pairs in ACP 936.
        Both interpretations stay in the verified MSVC small-string layout. */
     const char sample[]="\xe4\xb8\xad\xe4\xb8\xad";
@@ -233,7 +243,7 @@ static int configure(TaggedData *a) {
     UCHAR *count=(UCHAR*)((uintptr_t)t+count_get);
     if(named==1){if(memcmp(count,indexed,19))return 0;}
     else if(memcmp(count,"\x8b\x81",2)||*(uint32_t*)(count+2)!=map+8||count[6]!=0xc3)return 0;
-    step("codecCall");int codec=codec_probe(u);step(codec?"codecReturned":"codecRefused");if(!codec)return 0;
+    step("codecCall");int codec=codec_probe(u);step(codec?"codecReturned":codec_failure);if(!codec)return 0;
     dynamic_adapter.root=root;dynamic_adapter.vector=vector;dynamic_adapter.map=map;dynamic_adapter.named_vector=named==1;dynamic_adapter.tree=named==2;dynamic_adapter.legacy=codec==2;
     adapter=&dynamic_adapter;profile_ok=1;return codec;
 }
@@ -319,7 +329,7 @@ API long setLabel(TaggedData *a,long count,TaggedData *out) {
     if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,(LPCWSTR)vt,&owner))return 45;
     if(owner!=GetModuleHandleW(L"TDB.dll")&&owner!=GetModuleHandleW(L"FLT.dll"))return 45;
     typedef const WideString *(*GetName)(const void *);
-    GetName get=(GetName)host_proc(GetModuleHandleW(L"TDB.dll"),"?GetDisplayName@TDB_StreamBase@@QEBAAEBV" WSTR(ALLOC_NEW) "XZ","?GetDisplayName@TDB_StreamBase@@QEBAAEBV" WSTR(ALLOC_2018) "XZ");
+    GetName get=(GetName)host_proc(GetModuleHandleW(L"TDB.dll"),"?GetDisplayName@TDB_StreamBase@@QEBAAEBV" WSTR(ALLOC_NEW) "XZ","?GetDisplayName@TDB_StreamBase@@QEBAAEBV" WSTR(ALLOC_2018) "XZ","?GetDisplayName@TDB_StreamBase@@QEBAAEBV" WSTR(ALLOC_SBA) "XZ");
     if(!get)return 32;
     const WideString *current=get((void*)address);
     if(current->capacity>4096||current->length>current->capacity)return 45;
@@ -348,7 +358,7 @@ API long setLabel(TaggedData *a,long count,TaggedData *out) {
     if(length<=7){memcpy(value.data.small,next,(length+1)*2);value.capacity=7;}
     else{value.data.pointer=next;value.capacity=length;}
     typedef void (*SetName)(void *,const WideString *);
-    SetName set=(SetName)host_proc(GetModuleHandleW(L"TDB.dll"),"?SetDisplayName@TDB_StreamBase@@QEAAXAEBV" WSTR(ALLOC_NEW) "@Z","?SetDisplayName@TDB_StreamBase@@QEAAXAEBV" WSTR(ALLOC_2018) "@Z");
+    SetName set=(SetName)host_proc(GetModuleHandleW(L"TDB.dll"),"?SetDisplayName@TDB_StreamBase@@QEAAXAEBV" WSTR(ALLOC_NEW) "@Z","?SetDisplayName@TDB_StreamBase@@QEAAXAEBV" WSTR(ALLOC_2018) "@Z","?SetDisplayName@TDB_StreamBase@@QEAAXAEBV" WSTR(ALLOC_SBA) "@Z");
     if(!set)return 32;
     memset(pf_name,0,32);memcpy(pf_name,next_pf,strlen(next_pf));
     set((void*)address,&value);
