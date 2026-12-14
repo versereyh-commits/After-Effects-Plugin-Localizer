@@ -112,6 +112,23 @@ class DetailFitTests(GuiCase):
             if roomy:self.assertTrue(w.detail_hint.isVisible() and w.detail_legend.isVisible() and w.path_label.isVisible())
 
 class UsageTileTests(GuiCase):
+    def test_assistant_usage_refreshes_all_periods_once(self):
+        import threading
+        from PySide6.QtWidgets import QApplication
+        w=self.window
+        self.assertEqual(w.usage_tile.caption,'token 用量')
+        for age in (0,10,40):
+            token_usage.record(1000,Path(self.temp.name),datetime.date.today()-datetime.timedelta(days=age))
+        w.update_usage()
+        worker=threading.Thread(target=w.assistant.host.usage,args=(2000,))
+        worker.start()
+        worker.join()
+        QApplication.processEvents()
+        self.assertEqual(w.usage_tile.figure,'5k')
+        self.assertEqual(w.usage_tile.lines,[('近 30 天','4k'),('近 7 天','3k')])
+        self.assertIn('内置 AI 对话',w.usage_tile.toolTip())
+
+
     def test_tile_shows_totals_after_work(self):
         w=self.window;self.assertEqual((w.usage_tile.figure,w.usage_tile.lines),('0k',[('近 30 天','0k'),('近 7 天','0k')]))
         app_live.record_usage(1500);w.record_usage(123456)

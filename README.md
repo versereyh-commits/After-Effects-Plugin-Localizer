@@ -1,6 +1,6 @@
 # AE汉化工具（After Effects Plugin Localizer）
 
-当前版本 **1.4.4**：[下载安装包](https://github.com/versereyh-commits/After-Effects-Plugin-Localizer/releases/latest)。修复下拉选项在 AE 里换选项后无法再汉化的问题；大工程里应用参数名和下拉选项时只让 AE 列出相关效果，减少卡住和超时。
+当前版本 **1.4.5**：[下载安装包](https://github.com/versereyh-commits/After-Effects-Plugin-Localizer/releases/latest)。效果名称页的「token 用量」会随内置 AI 对话更新，汇总翻译和助手用量。修复部分 AE 2027 构建在参数树接口核验阶段自检失败的问题。升级后请重启 AE，再执行自动识别与适配。
 
 把 After Effects 里的**效果名称**、**效果分类名**和**参数名称**实时改成中文的 Windows 小工具；从 1.4.0 起也能汉化第三方**面板（CEP 扩展）和明文 JSX 脚本**的界面文字。
 

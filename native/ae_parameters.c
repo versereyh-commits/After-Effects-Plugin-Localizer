@@ -21,6 +21,9 @@ static int profile_ok;
 typedef struct {const char *flt,*tdb;uintptr_t root,vector;int named_vector,legacy;uintptr_t map;int tree;} Adapter;
 /* Exported only when the named group's container is a std::map: its iterator type is part of the name. */
 #define TREE_LOOKUP "?LookupStream@TDB_NamedStreamGroup@@AEBA?AV?$_Tree_const_iterator@V?$_Tree_val@U?$_Tree_simple_types@U?$pair@$$CBVTDB_MatchName@@PEAVTDB_StreamBase@@@std@@@std@@@std@@@std@@AEBVTDB_MatchName@@W4IfMissing@TDB_StreamGroup@@@Z"
+/* AE 27.0.0.78 adds a unique_lock reference to the const overload.
+   Only check the exact export as tree evidence. Never call either overload. */
+#define TREE_LOOKUP_LOCKED "?LookupStream@TDB_NamedStreamGroup@@AEBA?AV?$_Tree_const_iterator@V?$_Tree_val@U?$_Tree_simple_types@U?$pair@$$CBVTDB_MatchName@@PEAVTDB_StreamBase@@@std@@@std@@@std@@@std@@AEBVTDB_MatchName@@AEAV?$unique_lock@VRecursiveMutex@threads@dvacore@@@3@W4IfMissing@TDB_StreamGroup@@@Z"
 /* Host functions taking the host's wide string. AE 2018 spells its allocator differently (dvacore's
    SmallBlockAllocator); the string itself is the same: buffer or pointer, length +0x10, capacity +0x18, 7 inline. */
 #define WSTR(alloc) "?$basic_string@_WU?$char_traits@_W@std@@" alloc "@std@@"
@@ -238,7 +241,7 @@ static int configure(TaggedData *a) {
     UCHAR *indexed=(UCHAR*)GetProcAddress(t,"?GetNumStreams@TDB_IndexedStreamGroup@@UEBAIXZ");
     if(!indexed||!readable(indexed,19)||memcmp(indexed,"\x48\x8b\x81",3)||memcmp(indexed+7,"\x48\x2b\x81",3)||
         *(uint32_t*)(indexed+3)!=vector+8||*(uint32_t*)(indexed+10)!=vector||memcmp(indexed+14,"\x48\xc1\xf8\x03\xc3",5))return 0;
-    if(named==2&&!GetProcAddress(t,TREE_LOOKUP))return 0;
+    if(named==2&&!GetProcAddress(t,TREE_LOOKUP)&&!GetProcAddress(t,TREE_LOOKUP_LOCKED))return 0;
     if(!module_range(t,count_get,named==1?19:7))return 0;
     UCHAR *count=(UCHAR*)((uintptr_t)t+count_get);
     if(named==1){if(memcmp(count,indexed,19))return 0;}

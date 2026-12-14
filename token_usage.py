@@ -1,4 +1,4 @@
-"""Tokens the translation requests used, kept per local day so the window can show all-time, 30-day and 7-day totals.
+"""Tokens used by translation and assistant requests, kept per local day so the window can show all-time, 30-day and 7-day totals.
 
 Only counts reported by the service are stored (no names, keys or request contents)."""
 from __future__ import annotations

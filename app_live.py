@@ -1,7 +1,7 @@
 from __future__ import annotations
 import sys
 import patch_loader
-APP_VERSION='1.4.4'
+APP_VERSION='1.4.5'
 # Before anything else is imported: a module the assistant corrected on this computer replaces the built-in one.
 if __name__=='__main__' and '--selftest-tls' not in sys.argv:patch_loader.install(APP_VERSION);patch_loader.run_main_override()
 from pathlib import Path
@@ -243,7 +243,7 @@ def next_title(schemes:list[SavedScheme])->str:
     return f'方案 {number}'
 
 def record_usage(tokens):
-    """Adds a translation reply's tokens to the running totals (called from worker threads)."""
+    """Adds a translation or assistant reply's tokens to the running totals (called from worker threads)."""
     token_usage.record(tokens,data_root())
 
 NAME_BYTES=47       # AE keeps an effect's name in a fixed 48-byte field (live_names.encode_name): a hard limit
@@ -510,6 +510,7 @@ def pick_effects(parent,rows,what='效果',title=None,intro=None)->list[str]:
 def pick_parameters(parent,rows)->list[str]:return pick_effects(parent,rows,'参数')
 
 class Window(QMainWindow):
+    usage_changed=Signal()
     task_finished=Signal(str)
     quick_result=Signal(object,object,float)   # quick search: entry, result dict or error text, seconds since Enter
     layer_result=Signal(object,float,object,str)   # Ctrl+Shift+Space: result dict or error text, seconds, new translations {'labels','choices'}, notes
@@ -759,13 +760,17 @@ class Window(QMainWindow):
         try:os.startfile(str(path))
         except OSError as error:self.log.appendPlainText('无法打开安装包：'+str(error))
     # Translation token totals, as the services reported them.
-    def record_usage(self,tokens):record_usage(tokens)
+    def record_usage(self,tokens):
+        record_usage(tokens)
+        if tokens:
+            self.usage_changed.emit()
+
     def update_usage(self):
         if not hasattr(self,'usage_tile'):return
         totals=token_usage.summary(data_root());short=token_usage.compact
         self.usage_tile.set_figures(short(totals['all']),[('近 30 天',short(totals['30d'])),('近 7 天',short(totals['7d']))])
-        self.usage_tile.setToolTip(f"翻译累计 {totals['all']:,} token · 近 30 天 {totals['30d']:,} · 近 7 天 {totals['7d']:,}\n"
-                                   '按服务商返回的输入 + 输出 token 统计效果、参数翻译和连接测试，只记在本机；不含 AI 诊断。服务未返回用量时不计入。')
+        self.usage_tile.setToolTip(f"累计 {totals['all']:,} token · 近 30 天 {totals['30d']:,} · 近 7 天 {totals['7d']:,}\n"
+                                   '包含翻译、内置 AI 对话、上下文压缩和连接测试，不含 AI 诊断。仅统计服务商返回的输入和输出 token。')
     # Layout: navigation rail (with the AE connection), one page per area, and a status line.
     def action(self,text,slot,command=None,tip=None)->QAction:
         """A window action; with a command id its key comes from the keymap (and follows later changes)."""
@@ -861,7 +866,10 @@ class Window(QMainWindow):
         for index,(key,text) in enumerate(ROW_FILTERS):
             tile=MetricTile(text,TILE_MARKS.get(key));tile.setToolTip(f'只看“{text}”的效果');self.chip_group.addButton(tile,index);self.chips[key]=tile;tile_row.addWidget(tile,2)
         # The last tile only reports what translation has cost so far; it filters nothing, and is wider so its three figures fit at 1200 px.
-        self.usage_tile=UsageTile('翻译 token 用量');tile_row.addWidget(self.usage_tile,3);self.update_usage()
+        self.usage_tile=UsageTile('token 用量')
+        tile_row.addWidget(self.usage_tile,3)
+        self.usage_changed.connect(self.update_usage,Qt.ConnectionType.QueuedConnection)
+        self.update_usage()
         self.chips['favorite'].setToolTip(f'只看当前收藏夹“{self.favorites.current}”里的效果')
         self.chips['all'].setChecked(True);self.chip_group.idClicked.connect(lambda _:self.filter_rows());layout.addWidget(inset(tiles))
         split=QHBoxLayout();split.setSpacing(0)
