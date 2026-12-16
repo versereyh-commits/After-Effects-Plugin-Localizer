@@ -2,6 +2,12 @@
 from __future__ import annotations
 import ctypes as C
 import struct,time
+from concurrent.futures import CancelledError
+
+def check_read(p):
+    # Only manual reads attach this event. Never interrupt a write or rollback.
+    event=getattr(p,'read_cancel',None)
+    if event is not None and event.is_set() is True:raise CancelledError('已取消参数读取')
 
 BLOCK=4*1024*1024
 LIMIT=0x7ffffffeffff
@@ -31,6 +37,7 @@ def scan(catalog,*,optimized=True,native=False,query=None,block=BLOCK,limit=LIMI
     address=0;chunks=0
     try:
         while address<limit:
+            check_read(p)
             tick=clock();m=query(address);stats['scanEnumMs']+=(clock()-tick)*1000
             if m is None:break
             stats['scanRegions']+=1;base=m.BaseAddress or 0;end=base+m.RegionSize
@@ -39,6 +46,7 @@ def scan(catalog,*,optimized=True,native=False,query=None,block=BLOCK,limit=LIMI
             if m.State!=0x1000 or m.Type!=0x20000 or m.Protect&0x100 or m.Protect&0xff not in (4,8):continue
             stats['scanEligibleRegions']+=1
             for at in range(base,end,block):
+                check_read(p)
                 if chunks%16==0:p.ensure_alive()
                 chunks+=1;size=min(block+7,end-at)
                 if not optimized:

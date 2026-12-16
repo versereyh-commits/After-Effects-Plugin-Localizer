@@ -3031,6 +3031,7 @@ class Window(QMainWindow):
             try:
                 report=read_parameters(expected_image=image,scope='selected',extra=reader);rows=report.get('parameters',[])
                 block=report.get('popups') or None;popups=block['parameters'] if block else []
+                if report.get('skippedPseudo'):notes.append('已跳过暂不支持的脚本伪效果')
                 if report.get('popupError'):notes.append('下拉选项未读取：'+report['popupError'])
                 if not rows and not popups:
                     reason={'noSelectedLayers':'请先在 AE 的合成里选中图层','noActiveComp':'请先打开一个合成并选中图层'}.get(report.get('emptyReason'),'选中的图层上没有可汉化的参数')

@@ -24,6 +24,18 @@ class ParameterGuiTests(unittest.TestCase):
         self.keys=[identity('S_Glow','Brightness'),identity('Other','Brightness')]
         self.rows=[{'id':key,'name':'Brightness','effectMatchName':effect,'matchName':'Brightness','instances':1} for key,effect in zip(self.keys,['S_Glow','Other'])]
         self.dialog.loaded({'parameters':self.rows})
+    def test_cancel_read_drops_late_result_and_restores_scope_button(self):
+        jobs=[];page=self.dialog
+        with patch.object(self.window,'work',lambda fn,done:jobs.append((fn,done))):
+            page.load()
+        self.assertFalse(page.cancel_button.isHidden());self.assertTrue(page.scan_menu.isHidden())
+        event=page.read_cancel;page.cancel_button.click();self.assertTrue(event.is_set())
+        jobs[0][1]({'parameters':[]});page.stop_writing()
+        self.assertEqual(len(page.rows),2);self.assertIn('已取消',page.status.text())
+        self.assertTrue(page.cancel_button.isHidden());self.assertFalse(page.scan_menu.isHidden())
+    def test_skipped_pseudo_message_survives_option_refresh(self):
+        self.dialog.read_done({'parameters':self.rows,'skippedPseudo':True,'popups':{'parameters':[]}})
+        self.assertIn('伪效果',self.dialog.status.text());self.assertEqual(len(self.dialog.rows),2)
     def test_filter_checkbox_only_changes_visible_effect(self):
         self.dialog.effects.setCurrentIndex(self.dialog.effects.findData('S_Glow'));self.dialog.check(True)
         self.assertEqual(self.window.parameter_enabled,{self.keys[0]})

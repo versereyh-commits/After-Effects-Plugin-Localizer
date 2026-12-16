@@ -67,6 +67,26 @@ class SpeedTests(unittest.TestCase):
     def test_partial_invalid_cache_rescans_once_even_with_valid_roots(self):
         c=self.catalog(invalid=True);n._cache[self.key]={100,200}
         self.assertEqual(c.roots(),[400]);c._scan_parades.assert_called_once();self.assertEqual(n._cache[self.key],{100})
+    def test_motion_pseudo_sibling_is_not_a_stale_parade(self):
+        c=self.catalog();p=self.p;read=p.read;u64=p.u64
+        p.read=lambda a,n:b'B'*16 if a==608 else read(a,n)
+        c.names[b'B'*16]='Pseudo/Wiggle'
+        p.u64=lambda a:555 if a==600 else u64(a)
+        self.assertEqual(c.roots(),[400])
+        self.assertEqual(c.roots(),[400])
+        self.assertEqual(c._scan_parades.call_count,1)
+    def test_persistent_unknown_sibling_cannot_recurse(self):
+        c=self.catalog(invalid=True);n._cache[self.key]={100,200}
+        c._scan_parades.return_value={100,200}
+        self.assertEqual(c.roots(),[400])
+        c._scan_parades.assert_called_once_with(True)
+        self.assertEqual(c.roots(rescan=True),[400])
+        self.assertEqual(c._scan_parades.call_count,2)
+    def test_pseudo_does_not_trigger_full_scan_for_missing_coverage(self):
+        c=self.scanning_mock((1,))
+        report=self.read_with(c,{self.param:['A'],n.identity('Pseudo/Motion','pseudo-001'):['Seperation']})
+        self.assertTrue(report['skippedPseudo']);self.assertEqual(c.rows.call_count,1)
+        self.assertEqual([r['id'] for r in report['parameters']],[self.param])
     def test_new_process_creation_does_not_reuse_old_pointers(self):
         c=self.catalog();n._cache[(11,21)]={999};self.assertEqual(c.roots(),[400,600]);c._scan_parades.assert_called_once()
     def heap_catalog(self,found):

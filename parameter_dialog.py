@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QApplication,QWidget,QVBoxLayout,QHBoxLayout,QLine
 from parameter_names import read_parameters,validate_label,record_read_timing,split_identity
 from popup_names import BUILD,POPUP_PROMPT,option_key,pack_translation,validate_option,REFRESH_NOTE
 import threading,time
+from concurrent.futures import CancelledError
 from concurrent.futures import ThreadPoolExecutor
 from llm_client import translate_names,TranslationError,PARAMETER_PROMPT
 import ui_kit
@@ -53,6 +54,9 @@ class ParameterPanel(QWidget):
             action=self.scan_menu.menu().addAction(title);action.setCheckable(True);action.setChecked(value==self.read_scope);self.scope_group.addAction(action);self.scope_actions[value]=action
             action.triggered.connect(lambda checked=False,v=value:self.set_read_scope(v))
         bar.addWidget(self.scan_menu)
+        self.read_cancel=None
+        self.cancel_button=QPushButton('取消读取');bar.addWidget(self.cancel_button)
+        self.cancel_button.clicked.connect(self.cancel_read);self.cancel_button.hide()
         self.effects=QComboBox();self.effects.setMinimumWidth(220);self.effects.addItem('所有已加载效果','');self.effects.currentIndexChanged.connect(self.filter_rows);bar.addWidget(self.effects)
         field=SearchField('搜索参数名称或内部标识');self.search=field.edit;self.search.textChanged.connect(self.filter_rows);self.search.textChanged.connect(self.filter_history);bar.addWidget(field,1)
         self.history_add=QToolButton();self.history_add.setText('把勾选记录加入方案');self.history_add.setMenu(QMenu(self.history_add));self.history_add.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup);self.history_add.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -110,7 +114,7 @@ class ParameterPanel(QWidget):
             self.empty.set_icon('versions');self.empty.show_message('此 AE 版本尚未适配参数实时汉化','参数标签只能在已验证的构建上写入。可在“AE 版本”页切换版本，或用“自动识别与适配”为这个版本完成本机验收。')
             self.empty_read.hide();self.empty_versions.show();self.empty_clear.hide();self.stack.setCurrentIndex(0)
         elif not self.rows:
-            messages={'noActiveComp':('没有活动合成','请在 AE 中打开合成并选中图层，再点击读取。'),'noSelectedLayers':('没有选中的图层','请在 AE 当前合成中选中一个或多个图层，再点击读取。'),'noSupportedParameters':('选中图层没有受支持参数','请在选中图层添加效果，或改选“整个工程”后读取。')}
+            messages={'pseudoOnly':('只有脚本伪效果','此类控件暂不支持改名。可选择含普通效果的图层，或读取整个工程。'),'noActiveComp':('没有活动合成','请在 AE 中打开合成并选中图层，再点击读取。'),'noSelectedLayers':('没有选中的图层','请在 AE 当前合成中选中一个或多个图层，再点击读取。'),'noSupportedParameters':('选中图层没有受支持参数','请在选中图层添加效果，或改选“整个工程”后读取。')}
             title,description=messages.get(self.empty_reason,('读取 AE 中的效果参数','默认读取当前活动合成的选中图层；也可切换为“整个工程”。首次结构扫描可能较慢。'+(f'也可以先看看 {len(self.history_keys)} 条汉化记录。' if self.history_keys else '')))
             self.empty.set_icon('params');self.empty.show_message(title,description)
             self.empty_read.show();self.empty_versions.hide();self.empty_clear.hide();self.empty_history.setVisible(bool(self.history_keys));self.stack.setCurrentIndex(0)
@@ -139,7 +143,20 @@ class ParameterPanel(QWidget):
         if self.owner.busy() or not self.owner.space.live:return
         scope=self.read_scope
         extra=self.popup_reader()
-        self.owner.work(lambda progress:read_parameters(rescan=rescan,progress=progress,expected_image=self.owner.space.exe,scope=scope,extra=extra),self.read_done)
+        event=threading.Event();self.read_cancel=event
+        self.scan_menu.hide();self.cancel_button.setEnabled(True);self.cancel_button.show()
+        image=self.owner.space.exe
+        def read(progress):
+            try:return read_parameters(rescan=rescan,progress=progress,expected_image=image,scope=scope,extra=extra,cancel_event=event)
+            except CancelledError:return None
+        def done(report):
+            if event.is_set() or report is None:
+                self.status.setText('已取消参数读取，保留上次结果');return
+            self.read_done(report)
+        self.owner.work(read,done)
+    def cancel_read(self):
+        if self.read_cancel is not None:
+            self.read_cancel.set();self.cancel_button.setEnabled(False);self.status.setText('正在取消读取…')
     def row_status(self,i)->str:
         candidate=self.candidate(self.rows[i]).strip()
         if not candidate:return '待翻译'
@@ -185,6 +202,7 @@ class ParameterPanel(QWidget):
         if report.get('popupError'):
             self.status.setText(base+' 下拉选项未读取：'+report['popupError']);self.owner.log.appendPlainText('下拉选项读取失败：'+report['popupError'])
         elif report.get('popups'):self.popups_loaded(report['popups'],base)
+        if report.get('skippedPseudo'):self.status.setText(self.status.text()+' 已跳过暂不支持的脚本伪效果。')
     def popups_loaded(self,report,base):
         self.popup_report=report;self.popups=report['parameters'];self.loaded({'parameters':self.params},keep_popups=True)
         options=sum(1 for row in self.rows if self.is_option(row))
@@ -375,6 +393,8 @@ class ParameterPanel(QWidget):
         if self.owner.busy():self.breather.start()
         else:self.writing=set()
     def stop_writing(self):
+        if self.read_cancel is not None:
+            self.read_cancel=None;self.cancel_button.hide();self.scan_menu.setVisible(not self.history_mode())
         if self.writing:self.writing=set();self.breather.stop()
     def restore(self):self.restore_keys([r['id'] for r in self.selected()],sorted({r['popup']['id'] for r in self.selected_options()}))
     def restore_all(self):self.restore_keys(None,None)
@@ -416,7 +436,9 @@ class ParameterPanel(QWidget):
         self.stack.addWidget(table)
     def show_view(self):
         history=self.history_mode()
-        for widget in (self.refresh,self.scan_menu,self.effects):widget.setVisible(not history)
+        for widget in (self.refresh,self.effects):widget.setVisible(not history)
+        self.scan_menu.setVisible(not history and self.read_cancel is None)
+        self.cancel_button.setVisible(self.read_cancel is not None)
         for widget in (self.history_add,self.history_delete):widget.setVisible(history)
         self.search.setPlaceholderText('搜索效果、参数或中文' if history else '搜索参数名称或内部标识')
         self.fill_history();self.update_empty()

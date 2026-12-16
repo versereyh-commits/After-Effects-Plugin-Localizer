@@ -13,6 +13,7 @@ from live_names import current_process,Registry,_lock,_process_lock,_save,module
 from runtime import asset_root,data_root,relay_script,write_json_atomic,unencodable,encoding_problem,start_host
 from ae_profiles import get_profile,trial_projects
 from runtime import file_version
+from parameter_scan import check_read
 
 TDB_SHA='8e1ea3d5e08d91dd25e899d43e0ad69a525b161716bb4c29250e3711b2591c80'
 ROOT_VTABLE=0xc8e80
@@ -155,6 +156,7 @@ class ParameterCatalog:
             node=p.u64(bucket) if bucket else 0
             while node and node not in seen:
                 if len(seen)>200000:raise RuntimeError('参数内部标识池过大')
+                if len(seen)%256==0:check_read(p)
                 seen.add(node);b=p.read(node,80);ptr=struct.unpack_from('<Q',b,16)[0] or node+24
                 # A plugin's non-ASCII internal name (Chinese) is left out: its effect / parameters are simply not listed.
                 try:names[b[64:80]]=bounded_ascii(p,ptr)
@@ -186,17 +188,24 @@ class ParameterCatalog:
             if progress:progress('读取缓存结构，核对当前参数……')
         roots=[];invalid=False
         for parade in parades:
+            check_read(p)
             try:
                 if self.names.get(p.read(parade+8,16))!='ADBE Effect Parade':invalid=True;continue
                 begin,end=struct.unpack('<QQ',p.read(parade+self.profile.group_vector,16))
                 if end<begin or (end-begin)%8 or end-begin>8192*8:invalid=True;continue
                 for root in struct.unpack('<'+'Q'*((end-begin)//8),p.read(begin,end-begin)):
                     if root and p.u64(root)==vt and p.u64(root+32)==parade:roots.append(root)
-                    elif root:invalid=True
+                    elif root:
+                        # Motion 4 and other pseudo effects share the parade but
+                        # are not FLT roots. Never traverse them as PF structures.
+                        if p.u64(root+32)==parade and self.names.get(p.read(root+8,16),'').startswith('Pseudo/'):continue
+                        invalid=True
             except (OSError,RuntimeError):invalid=True
-        if not full and (invalid or (parades and not roots)):
+        # Retry a stale cache once with full coverage. Repeating a fresh scan with the
+        # same unsupported sibling used to recurse until the stack ran out.
+        if not scan and not full and (invalid or (parades and not roots)):
             if progress:progress('缓存对象失效，重新扫描……')
-            result=self.roots(rescan=True,progress=progress,_reason='缓存失效重扫',full=full);self.timings['mode']='缓存失效重扫';return result
+            result=self.roots(rescan=True,progress=progress,_reason='缓存失效重扫',full=True);self.timings['mode']='缓存失效重扫';return result
         return sorted(set(roots))
     def children(self,root):
         p=self.p
@@ -215,6 +224,7 @@ class ParameterCatalog:
     def rows(self,rescan=False,progress=None,full=False):
         result=[];p=self.p
         for root in self.roots(rescan,progress,full=full):
+            check_read(p)
             effect=self.names.get(p.read(root+8,16))
             if not effect:continue
             for address,guid in self.children(root):
@@ -255,21 +265,32 @@ def public_rows(rows):
         unique[row['id']]['instances']+=1
     return sorted(unique.values(),key=lambda r:(r['effectMatchName'],r['matchName']))
 
-def read_parameters(rescan=False,progress=None,expected_image=None,scope='project',extra=None):
+def read_parameters(rescan=False,progress=None,expected_image=None,scope='project',extra=None,cancel_event=None):
     """extra(p,catalog,actual,info) adds its dict to the report, sharing this read's process, structures and final
     selection check."""
     if scope not in ('selected','project'):raise ValueError('未知参数读取范围')
     started=time.perf_counter();added={}
     with _lock,_process_lock(),(current_process(expected_image=expected_image) if expected_image else current_process()) as p:
+        if cancel_event is not None:p.read_cancel=cancel_event
+        check_read(p)
         setup_ms=(time.perf_counter()-started)*1000;host_start=time.perf_counter();info={'readScope':scope}
         key=(p.pid,p.creation_time)
         if scope=='selected':
             actual,info=_selected_names(p)
+        else:actual=_host_names(p,strict=False)
+        # Pseudo effects have no supported FLT parameter objects. They must
+        # not trigger coverage retries or enter a translation/write batch.
+        pseudo={k for k in actual if split_identity(k)[0].startswith('Pseudo/')}
+        if pseudo:
+            actual={k:v for k,v in actual.items() if k not in pseudo}
+            info['skippedPseudo']=True
+            if not actual:info['emptyReason']='pseudoOnly'
+        check_read(p)
+        if scope=='selected':
             # The structure scan always covers the whole AE process, so a new
             # selection reuses it. Before any scan (no structure yet, or another
             # project) take the project-wide shape too, so writes can trust it.
             if actual and (_project_context.get(key)!=info['projectToken'] or key not in _cache):_host_names(p,only=_effects_of(actual))
-        else:actual=_host_names(p,strict=False)
         host_ms=(time.perf_counter()-host_start)*1000
         metrics={'event':'read','readId':uuid.uuid4().hex,'readScope':scope,'setupMs':setup_ms,'hostMs':host_ms,'modulesMs':0.0,'matchPoolMs':0.0,'scanMs':0.0,'treeMs':0.0,'scanCount':0,'mode':'空范围' if scope=='selected' else '空工程'}
         if actual:
@@ -321,6 +342,7 @@ def read_parameters(rescan=False,progress=None,expected_image=None,scope='projec
             p.ensure_alive()
             metrics['hostMs']+=(time.perf_counter()-verify_start)*1000
             if not public and not info.get('emptyReason'):info['emptyReason']='noSupportedParameters'
+        check_read(p)
         metrics.update(totalMs=(time.perf_counter()-started)*1000,rows=len(public),instances=sum(r['instances'] for r in public))
         record_read_timing(metrics)
         return {'pid':p.pid,'creationTime':p.creation_time,'parameters':public,'timings':metrics,**info,**added}
@@ -534,6 +556,7 @@ def run_native(p,operations,timeout=25,action='labels',project_token=None,scope=
     until=time.monotonic()+timeout;finished=False;submitted=time.time();eager=time.monotonic()+2   # most answers come within this
     try:
         while time.monotonic()<until:
+            if action in ('catalog','selection'):check_read(p)
             if keeper:keeper.check()
             if output.exists():
                 try:

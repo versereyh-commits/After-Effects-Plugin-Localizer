@@ -7,7 +7,7 @@ import ctypes as C
 import os,time,threading
 from concurrent.futures import ThreadPoolExecutor,as_completed
 from types import SimpleNamespace
-from parameter_scan import scan as serial_scan,METRICS, _kernel,LIMIT,BLOCK
+from parameter_scan import check_read,scan as serial_scan,METRICS, _kernel,LIMIT,BLOCK
 from win_process import Process
 
 JOB=16*1024*1024
@@ -20,6 +20,7 @@ def enumerate_regions(p,query=None,limit=LIMIT):
             m=MBI();return m if kernel.VirtualQueryEx(p.handle,C.c_void_p(address),C.byref(m),C.sizeof(m)) else None
     address=0;regions=[];count=0;start=time.perf_counter();p.ensure_alive()
     while address<limit:
+        check_read(p)
         m=query(address)
         if m is None:break
         base=m.BaseAddress or 0;end=base+m.RegionSize;count+=1
@@ -54,6 +55,7 @@ def heap_regions(p,query=None,heap=None,limit=LIMIT):
             m=MBI();return m if kernel.VirtualQueryEx(p.handle,C.c_void_p(address),C.byref(m),C.sizeof(m)) else None
     address=0;owners={};regions=[]
     while address<limit:
+        check_read(p)
         m=query(address)
         if m is None:break
         base=m.BaseAddress or 0;end=base+m.RegionSize
@@ -125,12 +127,12 @@ def scan_parallel(catalog,*,workers=2,merge=False,query=None,factory=None,job=JO
         process=factory()
         try:
             if not same_host(main,process):raise RuntimeError('worker host identity mismatch')
-            process.ensure_alive();reader=Reader(process,stop,regions,merge)
+            process.ensure_alive();reader=Reader(process,stop,regions,merge);reader.read_cancel=getattr(main,"read_cancel",None)
             local=SimpleNamespace(p=reader,profile=catalog.profile,flt=catalog.flt,names=catalog.names,timings={})
             result=serial_scan(local,optimized=True,native=True,query=region_query(tasks),block=block);parts=[dict(local.timings)]
             retries=sorted(reader.retry)
             if retries:
-                local.p=Reader(process,stop,regions,False)
+                local.p=Reader(process,stop,regions,False);local.p.read_cancel=reader.read_cancel
                 result.update(serial_scan(local,optimized=True,native=True,query=region_query(retries),block=block));parts.append(dict(local.timings))
             process.ensure_alive();return result,parts,len(retries)
         finally:process.close()

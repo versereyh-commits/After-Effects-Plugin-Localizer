@@ -1,6 +1,6 @@
 # AE汉化工具（After Effects Plugin Localizer）
 
-当前版本 **1.4.6**：[下载安装包](https://github.com/versereyh-commits/After-Effects-Plugin-Localizer/releases/latest)。修复 AE 2027（27.0.0.78，Windows 代码页 936）中 BCC Glow OBS 参数在预合成后出现乱码的问题。已出现乱码时可重新应用译名。改进参数恢复记录保护、退出前恢复和下拉选项实例核验。升级前请保存工程并关闭 AE。
+当前版本 **1.4.6**：[下载安装包](https://github.com/versereyh-commits/After-Effects-Plugin-Localizer/releases/latest)。修复 Motion 4 等脚本的伪效果导致参数读取卡住的问题（[Issue #2](https://github.com/versereyh-commits/After-Effects-Plugin-Localizer/issues/2)）。参数页支持取消读取，伪效果自身的标签暂不支持改名。修复 AE 2027（27.0.0.78，Windows 代码页 936）中 BCC Glow OBS 参数在预合成后出现乱码的问题。已出现乱码时可重新应用译名。改进参数恢复记录保护、退出前恢复和下拉选项实例核验。升级前请保存工程并关闭 AE。
 
 把 After Effects 里的**效果名称**、**效果分类名**和**参数名称**实时改成中文的 Windows 小工具；从 1.4.0 起也能汉化第三方**面板（CEP 扩展）和明文 JSX 脚本**的界面文字。
 

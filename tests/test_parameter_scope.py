@@ -26,6 +26,16 @@ class ScopeTests(unittest.TestCase):
             self.calls.append(action if scope else 'project')
             return copy.deepcopy((first if action=='catalog' else last) if scope=='selected' else whole)
         with patch.object(n,'run_native',side_effect=native):return n.read_parameters(scope='selected')
+    def test_pseudo_only_skips_scan_but_still_verifies_selection(self):
+        self.reply['parameters']=[{'id':n.identity('Pseudo/Motion','Motion-01'),'name':'Seperation'}]
+        report=self.read()
+        self.assertEqual(report['emptyReason'],'pseudoOnly')
+        self.assertEqual(self.calls,['catalog','selection']);self.catalog.rows.assert_not_called()
+    def test_selected_script_slider_and_pseudo_keep_real_effect(self):
+        self.reply['parameters'].append({'id':n.identity('Pseudo/Wiggle','Amount'),'name':'Amount'})
+        report=self.read()
+        self.assertTrue(report['skippedPseudo']);self.assertEqual(len(report['parameters']),1)
+        self.assertEqual(report['parameters'][0]['id'],self.param)
     def test_latest_selected_names_counts_and_mixed_state(self):
         self.reply['parameters']*=2;self.reply['parameters'][1]={'id':self.param,'name':'Other'}
         result=self.read();row=result['parameters'][0]

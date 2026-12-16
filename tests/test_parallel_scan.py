@@ -16,6 +16,14 @@ class ParallelTests(unittest.TestCase):
         p.read_into=read_into
         with self.lock:self.clones.append(p)
         return p
+    def test_cancel_during_worker_scan_joins_and_closes_handles(self):
+        from concurrent.futures import CancelledError
+        self.setup_memory([0,64,128]);self.p.read_cancel=threading.Event()
+        def factory():
+            clone=self.factory();self.p.read_cancel.set();return clone
+        with self.assertRaises(CancelledError):
+            scan_parallel(self.p.catalog(),workers=2,query=self.p.query,factory=factory,job=64,block=64)
+        self.assertTrue(self.clones);self.assertTrue(all(p.close.call_count==1 for p in self.clones))
     def test_workers_match_serial_and_close_all_handles(self):
         for workers in (1,2,4):
             self.setup_memory([0,64,128]);expected=scan(self.p.catalog(),native=True,query=self.p.query,block=64,limit=65536)
