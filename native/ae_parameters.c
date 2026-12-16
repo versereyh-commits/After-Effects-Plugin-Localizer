@@ -252,6 +252,13 @@ static int configure(TaggedData *a) {
 }
 #endif
 static int pf_encode(const wchar_t *text,char *out,int size) {
+    /* A tagged inline PF label for a legacy plug-in on a UTF-8 host.
+       Display names and popup option strings always keep their host codec. */
+    if(size==32 && text[0]==1){
+        if(!profile_ok || adapter->legacy || GetACP()!=936 || !text[1])return 0;
+        BOOL used=FALSE;
+        return WideCharToMultiByte(936,WC_NO_BEST_FIT_CHARS,text+1,-1,out,size,NULL,&used)>0 && !used;
+    }
     BOOL fallback=FALSE;
     int n=WideCharToMultiByte(adapter->legacy?CP_ACP:CP_UTF8,adapter->legacy?WC_NO_BEST_FIT_CHARS:0,text,-1,out,size,NULL,adapter->legacy?&fallback:NULL);
     return n>0&&!fallback;

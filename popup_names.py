@@ -1,7 +1,7 @@
 """Guarded PF popup choices. Logical recovery history survives undo and project switches."""
 from pathlib import Path
 import ctypes as C,json,struct,time
-from parameter_names import ParameterCatalog,_host_names,_selected_names,_project_context,run_native,MBI,split_identity,record_read_timing,_effects_of
+from parameter_names import pf_argument,ParameterCatalog,_host_names,_selected_names,_project_context,run_native,MBI,split_identity,record_read_timing,_effects_of
 from live_names import current_process,_lock,_process_lock,_save
 from runtime import data_root,file_version
 from host_identity import target,same,running_pids,valid,query
@@ -170,8 +170,12 @@ class PopupSession:
                 return found
             groups=grouped(self._records(p,catalog,actual,progress,full=restore,fresh=restore))
             # Fewer copies in memory than AE shows, so the cached or heap-only structure cannot hold them all.
-            if not restore and any(len(groups.get(key,()))<len(actual.get(key,())) for key in wanted):
+            def incomplete(key):
+                return len({r['address'] for r in groups.get(key,())})<len(actual.get(key,()))
+            if not restore and any(incomplete(key) for key in wanted):
                 groups=grouped(self._records(p,catalog,actual,progress,full=True))
+            if any(incomplete(key) for key in wanted):
+                raise RuntimeError('下拉选项实例扫描不完整，未写入，请重新读取')
             scanned=time.perf_counter()
             if not restore and wanted-set(groups):raise RuntimeError('部分下拉选项已失效或不受支持，请重新读取')
             operations=[];changes={}
@@ -195,7 +199,7 @@ class PopupSession:
                 e['state']='restored' if restore else 'applied';changes[key]=e
                 for row in rows:
                     if row['text']!=after:
-                        operations.append({'address':hex(row['address']),'guid':row['guid'],'parent':hex(row['parent']),'pointer':hex(row['pointer']),'before':row['text'],'after':after,'pfName':row['pfName'],'flags':hex(row['flags']),'default':hex(row['default'])})
+                        operations.append({'address':hex(row['address']),'guid':row['guid'],'parent':hex(row['parent']),'pointer':hex(row['pointer']),'before':row['text'],'after':after,'pfName':pf_argument(row['pfName'],row.get('pfAnsi',False)),'flags':hex(row['flags']),'default':hex(row['default'])})
             # Keep originals and every prior translation for undo/redo; no native addresses persisted.
             d.update(host=target(p));d['entries'].update(changes)
             for e in changes.values():e['state']='applied' # uncertain until native completion and re-read
@@ -212,6 +216,9 @@ class PopupSession:
             for key,e in changes.items():
                 expected=e['original'] if restore else pack_translation(e['original'],values[key],latest.profile.encoding)
                 found=[r for r in verified if r['id']==key]
+                count=len(actual.get(key,()))
+                if not count or len(after_actual.get(key,()))!=count or len({r['address'] for r in found})<count:
+                    raise RuntimeError('下拉选项回读实例不完整，恢复记录已保留')
                 if not found or any(r['text']!=expected for r in found):raise RuntimeError('下拉选项回读不一致，恢复记录已保留')
                 e['state']='restored' if restore else 'applied'
             _save(self.path,d)

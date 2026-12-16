@@ -46,6 +46,36 @@ def validate_pf_name(name):
     if not isinstance(name,str) or not 1<=len(name)<=31 or any(ord(c)<32 or ord(c)==127 for c in name):raise ValueError('底层参数原名格式不正确')
     return name
 
+def legacy_pf(profile,effect):
+    # BCC Glow OBS rebuilds its panel from ANSI PF metadata on precompose.
+    # TDB and the scripting catalog still use Unicode, even when the UI is wrong.
+    return (effect=='BCC3Glow' and getattr(profile,'version',None)=='27.0.0.78'
+            and profile.encoding=='utf8' and profile.native_dynamic and C.windll.kernel32.GetACP()==936)
+
+def pf_label(raw,encoding,legacy,display=''):
+    # A project may contain both old UTF-8 writes and new ANSI copies.
+    if legacy and not raw.isascii():
+        try:ansi=raw.decode('cp936')
+        except UnicodeError:pass
+        else:
+            if ansi.encode('cp936')==raw and (ansi==display or not valid_utf8(raw)):
+                return ansi,True
+    return raw.decode(encoding),False
+
+def valid_utf8(raw):
+    try:raw.decode('utf8')
+    except UnicodeError:return False
+    return True
+
+def pf_argument(text,ansi):
+    # The tag travels only through the bridge. Native code strips it before
+    # comparing/writing bytes. JSX rollback swaps the two tagged names too.
+    if not ansi or text.isascii():return text
+    try:raw=text.encode('cp936')
+    except UnicodeError:raise ValueError('BCC 参数名无法用当前系统代码页表示：'+text) from None
+    if len(raw)>31 or raw.decode('cp936')!=text:raise ValueError('BCC 参数名不能无损写入：'+text)
+    return '\x01'+text
+
 class MBI(C.Structure):
     _fields_=[('BaseAddress',C.c_void_p),('AllocationBase',C.c_void_p),('AllocationProtect',W.DWORD),('PartitionId',W.WORD),('RegionSize',C.c_size_t),('State',W.DWORD),('Protect',W.DWORD),('Type',W.DWORD)]
 
@@ -191,9 +221,11 @@ class ParameterCatalog:
                 if p.read(address+8,16)!=guid or p.u64(address+32)!=root:raise RuntimeError('参数归属校验失败，已停止')
                 param=self.names.get(guid);label=p.read(address+0x40,32)
                 if param and b'\0' in label:
-                    try:pf_name=label.split(b'\0',1)[0].decode(self.profile.encoding)
-                    except UnicodeError:pf_name=''
-                    if pf_name:
+                    raw=label.split(b'\0',1)[0]
+                    legacy=legacy_pf(self.profile,effect)
+                    try:pf_name,ansi=pf_label(raw,self.profile.encoding,legacy)
+                    except UnicodeError:continue
+                    if pf_name and not pf_name.startswith('\x01'):
                         offset=self.profile.display_cache
                         name=pf_name;cache=p.read(address+offset,32);length,capacity=struct.unpack_from('<QQ',cache,16)
                         if not 0<=length<=capacity<=4096:raise RuntimeError('参数显示缓存结构不匹配')
@@ -203,7 +235,8 @@ class ParameterCatalog:
                             if text[-2:]!=b'\0\0':raise RuntimeError('参数显示缓存未终止')
                             try:name=text[:-2].decode('utf-16le')
                             except UnicodeDecodeError:raise RuntimeError('参数显示名包含非法字符') from None
-                        result.append({'id':identity(effect,param),'effectMatchName':effect,'matchName':param,'name':name,'pfName':pf_name,'address':address,'guid':guid.hex(),'parent':root})
+                        if legacy and length:pf_name,ansi=pf_label(raw,self.profile.encoding,True,name)
+                        result.append({'pfAnsi':ansi,'id':identity(effect,param),'effectMatchName':effect,'matchName':param,'name':name,'pfName':pf_name,'address':address,'guid':guid.hex(),'parent':root})
         return result
 
 def _short(rows,actual)->bool:
@@ -218,7 +251,7 @@ def _short(rows,actual)->bool:
 def public_rows(rows):
     unique={}
     for row in rows:
-        if row['id'] not in unique:unique[row['id']]={k:v for k,v in row.items() if k not in ('address','guid','parent','pfName')};unique[row['id']]['instances']=0
+        if row['id'] not in unique:unique[row['id']]={k:v for k,v in row.items() if k not in ('address','guid','parent','pfName','pfAnsi')};unique[row['id']]['instances']=0
         unique[row['id']]['instances']+=1
     return sorted(unique.values(),key=lambda r:(r['effectMatchName'],r['matchName']))
 
@@ -462,6 +495,8 @@ def run_native(p,operations,timeout=25,action='labels',project_token=None,scope=
     helper=None
     if profile is not None:
         helper=asset_root()/'native'/('ae_popup_v2.dll' if action=='popups' else 'ae_parameters_v9.dll' if profile.native_dynamic else 'ae_parameters_v8.dll')
+        if any(str(op.get(field,'')).startswith('\x01') for op in operations for field in ('before','afterPf','pfName')):
+            helper=asset_root()/'native'/('ae_popup_v3.dll' if action=='popups' else 'ae_parameters_v10.dll')
         if not helper.is_file():raise RuntimeError('参数辅助模块缺失，请保留完整 EXE 目录')
     identity_helper=asset_root()/'native'/'ae_host_identity_v1.dll'
     if not identity_helper.is_file():raise RuntimeError('宿主身份模块缺失，请更新完整软件及后台连接')
@@ -640,6 +675,18 @@ class FastMiss(RuntimeError):
     scanned: this attempt already scanned memory."""
     def __init__(self,message,scanned=False):super().__init__(message);self.scanned=scanned
 
+def _known_labels(entry):
+    # Older journals have just one previous label. A timeout can leave
+    # different instances at different steps of the same retry sequence.
+    return {entry['original'],entry['applied'],*entry.get('pendingLabels',[])} | ({entry['previous']} if 'previous' in entry else set())
+
+def _old_session_ended(journal,p):
+    if not journal['entries']:return False
+    if journal['pid']==p.pid:return journal['creationTime']!=p.creation_time
+    from host_identity import running_pids
+    if journal['pid'] in running_pids():raise RuntimeError('另一 AE 仍有参数恢复记录，请先恢复')
+    return True
+
 class ParameterSession:
     def __init__(self):self.path=data_root()/'parameter-session.json';self.expected_image=None
     def process(self):return current_process(expected_image=self.expected_image) if self.expected_image else current_process()
@@ -653,7 +700,12 @@ class ParameterSession:
             if not isinstance(item,dict) or not isinstance(item.get('original'),str) or not isinstance(item.get('applied'),str):raise RuntimeError('参数恢复条目格式不正确')
             validate_label(item['original']);validate_label(item['applied'])
             if 'previous' in item:validate_label(item['previous'])
+            labels=item.get('pendingLabels',[])
+            if not isinstance(labels,list) or len(labels)>64:raise RuntimeError('参数恢复历史格式不正确')
+            for label in labels:validate_label(label)
             if 'originalPf' in item:validate_pf_name(item['originalPf'])
+            if 'originalPfAnsi' in item and (item['originalPfAnsi'] is not True or 'originalPf' not in item or split_identity(key)[0]!='BCC3Glow'):
+                raise RuntimeError('参数恢复记录编码不正确')
         if value['entries'] and (type(value.get('pid')) is not int or type(value.get('creationTime')) is not int):raise RuntimeError('参数恢复会话身份不正确')
         return value
     def apply(self,names,progress=None,fast=False,rescan=False,skip_missing=False,full=None):
@@ -679,7 +731,7 @@ class ParameterSession:
             effects=_effects_of(names);actual=_host_names(p,strict=False,only=effects) if fast else _host_names(p,only=effects);rows=[r for r in catalog.rows(rescan=rescan,progress=progress,full=full) if r['id'] in actual];journal=self.journal()
             scanned=lambda:bool(getattr(catalog,'timings',{}).get('scanCount'))
             if fast and any(sum(1 for r in rows if r['id']==key)<len(actual.get(key,())) for key in names):raise FastMiss('缓存结构里没有找到全部实例',scanned())
-            if (journal.get('pid'),journal.get('creationTime'))!=(p.pid,p.creation_time):journal={'schemaVersion':1,'entries':{}}
+            if _old_session_ended(journal,p):journal={'schemaVersion':1,'entries':{}}
             journal.update(pid=p.pid,creationTime=p.creation_time)
             existing={r['id'] for r in rows};missing=set(names)-existing
             # quick_search may bring translations from another AE version: parameters this one lacks are left out.
@@ -691,7 +743,7 @@ class ParameterSession:
             for key in names:
                 entry=journal['entries'].get(key)
                 if entry:
-                    if any(value not in (entry['original'],entry['applied'],entry.get('previous')) for value in actual[key]):raise RuntimeError('参数名称已被外部修改，未覆盖')
+                    if any(value not in _known_labels(entry) for value in actual[key]):raise RuntimeError('参数名称已被外部修改，未覆盖')
                     originals[key]=entry['original']
                 else:
                     # Some plugins relabel a parameter themselves, leaving copies with different names: no single
@@ -703,21 +755,29 @@ class ParameterSession:
                 names={k:v for k,v in names.items() if k not in mixed}
                 if not names:return {'changed':0,'parameters':0,'mixed':mixed}
             unchanged={key for key in names if key not in journal['entries'] and all(value==names[key] for value in actual[key]) and all(row['name']==names[key] for row in rows if row['id']==key)}
-            operations=[];pf_originals={}
+            # AE can report the requested Unicode label even when BCC renders
+            # the old UTF-8 bytes as ANSI. Only migrate an exact metadata match.
+            for row in rows:
+                key=row['id']
+                if (key in unchanged and not names[key].isascii() and row.get('pfName')==names[key]
+                        and not row.get('pfAnsi') and legacy_pf(getattr(catalog,'profile',None),row['effectMatchName'])):
+                    unchanged.remove(key)
+            operations=[];pf_originals={};pf_ansi={}
             for row in rows:
                 key=row['id']
                 if key not in names or key in unchanged:continue
                 entry=journal['entries'].get(key)
                 if entry and originals[key] not in (entry['original'],entry['applied']):raise RuntimeError('参数名称已被外部修改，未覆盖：'+row['matchName'])
                 pf=row.get('pfName',row['name'])
-                if entry and pf not in (entry['original'],entry['applied'],entry.get('previous'),entry.get('originalPf')):raise RuntimeError('参数元数据已被外部修改，未覆盖：'+row['matchName'])
+                if entry and pf not in _known_labels(entry) | {entry.get('originalPf')}:raise RuntimeError('参数元数据已被外部修改，未覆盖：'+row['matchName'])
                 if entry is None:
                     validate_pf_name(pf)
-                    if key in pf_originals and pf_originals[key]!=pf:raise RuntimeError('同一参数的底层原名不同，暂不支持统一改名后精确恢复')
+                    if key in pf_originals and (pf_originals[key]!=pf or pf_ansi[key]!=row.get('pfAnsi',False)):raise RuntimeError('同一参数的底层原名不同，暂不支持统一改名后精确恢复')
                     pf_originals[key]=pf
+                    pf_ansi[key]=row.get('pfAnsi',False)
                 # Even an equal PF name may have a stale English UI cache after
                 # undo/value editing. Re-notify the host instead of skipping it.
-                operations.append({'address':hex(row['address']),'guid':row['guid'],'parent':hex(row['parent']),'before':pf,'after':names[key],'afterPf':names[key],'beforeDisplay':row['name']})
+                operations.append({'address':hex(row['address']),'guid':row['guid'],'parent':hex(row['parent']),'before':pf_argument(pf,row.get('pfAnsi',False)),'after':names[key],'afterPf':pf_argument(names[key],legacy_pf(getattr(catalog,'profile',None),row['effectMatchName'])),'beforeDisplay':row['name']})
             # Every instance is checked against the journal as it stood before
             # this batch. A planned first instance is not a previous host write:
             # Localized UI names can differ from raw PF labels (including the
@@ -726,8 +786,13 @@ class ParameterSession:
             for key in names:
                 if key in unchanged:continue
                 entry=journal['entries'].get(key)
-                if entry is None:journal['entries'][key]={'original':originals[key],'applied':names[key],'originalPf':pf_originals[key]}
-                elif entry['applied']!=names[key]:entry['previous']=entry['applied'];entry['applied']=names[key]
+                if entry is None:journal['entries'][key]={'original':originals[key],'applied':names[key],'originalPf':pf_originals[key],**({'originalPfAnsi':True} if pf_ansi[key] else {})}
+                elif entry['applied']!=names[key]:
+                    pending=_known_labels(entry)-{entry['original'],names[key]}
+                    if len(pending)>64:raise RuntimeError('参数未确认的译名过多，请先恢复原名')
+                    entry['pendingLabels']=sorted(pending)
+                    entry.pop('previous',None)
+                    entry['applied']=names[key]
             # Durable logical identities before any host writes. No process addresses stored here.
             _save(self.path,journal)
             skipped={'mixed':mixed} if mixed else {}
@@ -740,7 +805,10 @@ class ParameterSession:
                 raise RuntimeError('参数更名回读不一致，恢复记录已保留')
             # Every instance AE shows was read back renamed: the cached structure is trusted for this shape.
             if fast:_shape_context[(p.pid,p.creation_time)]=_name_signature(after)
-            for entry in journal['entries'].values():entry.pop('previous',None)
+            for key in names.keys()-unchanged:
+                entry=journal['entries'][key]
+                entry.pop('previous',None)
+                entry.pop('pendingLabels',None)
             _save(self.path,journal);result={'changed':result.get('changed',0),'parameters':len(names)}
             if fast:   # quick_search: say which way it went
                 result['scanned']=scanned()
@@ -752,19 +820,27 @@ class ParameterSession:
             journal=self.journal();wanted=set(journal['entries']) if keys is None else set(keys)&set(journal['entries'])
             if not wanted:return {'restored':0}
             from runtime import native_probe
-            if not any(x.get('pid')==journal.get('pid') for x in native_probe().get('processes',[])):
+            probe=native_probe()
+            if not isinstance(probe,dict) or probe.get('error') or not isinstance(probe.get('processes'),list):
+                raise RuntimeError('无法核对 AE 宿主，参数恢复记录已保留')
+            if not any(x.get('pid')==journal['pid'] for x in probe['processes']):
+                from host_identity import running_pids
+                if journal['pid'] in running_pids():
+                    raise RuntimeError('原 AE 仍在运行，参数恢复记录已保留')
                 _save(self.path,{'schemaVersion':1,'entries':{}});return {'restored':0,'oldProcessEnded':True}
             with self.process() as p:
-                if (journal.get('pid'),journal.get('creationTime'))!=(p.pid,p.creation_time):
+                if _old_session_ended(journal,p):
                     _save(self.path,{'schemaVersion':1,'entries':{}});return {'restored':0,'oldProcessEnded':True}
                 catalog=ParameterCatalog(p);actual=_host_names(p,only=_effects_of(wanted));rows=[r for r in catalog.rows(progress=progress,full=True) if r['id'] in actual];operations=[];present=set()
                 for row in rows:
                     key=row['id']
                     if key not in wanted:continue
                     entry=journal['entries'][key];present.add(key)
-                    if any(name not in (entry['original'],entry['applied'],entry.get('previous')) for name in actual[key]):raise RuntimeError('参数名称已被外部修改，未强制恢复')
-                    if row.get('pfName',row['name']) not in (entry['original'],entry['applied'],entry.get('previous'),entry.get('originalPf')):raise RuntimeError('参数元数据名称已被外部修改，未强制恢复')
-                    operations.append({'address':hex(row['address']),'guid':row['guid'],'parent':hex(row['parent']),'before':row.get('pfName',row['name']),'after':entry['original'],'afterPf':entry.get('originalPf',entry['original']),'beforeDisplay':row['name']})
+                    if any(name not in _known_labels(entry) for name in actual[key]):raise RuntimeError('参数名称已被外部修改，未强制恢复')
+                    if row.get('pfName',row['name']) not in _known_labels(entry) | {entry.get('originalPf')}:raise RuntimeError('参数元数据名称已被外部修改，未强制恢复')
+                    if entry.get('originalPfAnsi') and not legacy_pf(getattr(catalog,'profile',None),row['effectMatchName']):
+                        raise RuntimeError('BCC 原名编码与当前宿主不符，已保留恢复记录')
+                    operations.append({'address':hex(row['address']),'guid':row['guid'],'parent':hex(row['parent']),'before':pf_argument(row.get('pfName',row['name']),row.get('pfAnsi',False)),'after':entry['original'],'afterPf':pf_argument(entry.get('originalPf',entry['original']),entry.get('originalPfAnsi',False)),'beforeDisplay':row['name']})
                 if operations:
                     result=run_native(p,operations)
                     if result.get('error'):raise RuntimeError('参数恢复未完成，记录已保留：'+result['error'])

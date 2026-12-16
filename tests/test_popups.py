@@ -101,6 +101,20 @@ class SessionTests(unittest.TestCase):
             return copy.deepcopy(self.rows if full or len(scans)>2 else found)
         with patch.object(self.session,'_records',records):self.session.apply({self.key:VALUES},binding)
         self.assertEqual(scans,[False,True,False])
+    def test_full_scan_still_short_refuses_apply_even_with_duplicate_rows(self):
+        self.shape=2;self.rows[1]['address']=self.rows[0]['address']
+        with self.assertRaisesRegex(RuntimeError,'扫描不完整'):self.apply()
+        self.assertFalse(self.calls);self.assertFalse(self.path.exists())
+    def test_short_restore_keeps_applied_state(self):
+        self.shape=2;self.apply();self.rows.pop()
+        with self.assertRaisesRegex(RuntimeError,'扫描不完整'):self.session.restore()
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.session.journal()['entries'][self.key]['state'],'applied')
+    def test_readback_missing_instance_cannot_confirm_restore(self):
+        self.shape=2;self.apply()
+        with patch.object(self.session,'_records',side_effect=[copy.deepcopy(self.rows),[dict(self.rows[0],text=ORIGINAL)]]):
+            with self.assertRaisesRegex(RuntimeError,'回读实例不完整'):self.session.restore()
+        self.assertEqual(self.session.journal()['entries'][self.key]['state'],'applied')
     def test_a_write_logs_where_the_time_went_without_names(self):
         self.apply();row=self.timings[-1]
         self.assertEqual((row['event'],row['popups'],row['operations']),('popupWrite',1,len(self.rows)))

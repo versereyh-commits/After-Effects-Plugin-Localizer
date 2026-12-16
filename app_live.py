@@ -1,7 +1,7 @@
 from __future__ import annotations
 import sys
 import patch_loader
-APP_VERSION='1.4.5'
+APP_VERSION='1.4.6'
 # Before anything else is imported: a module the assistant corrected on this computer replaces the built-in one.
 if __name__=='__main__' and '--selftest-tls' not in sys.argv:patch_loader.install(APP_VERSION);patch_loader.run_main_override()
 from pathlib import Path
@@ -1635,6 +1635,7 @@ class Window(QMainWindow):
     def error(self,message):
         self.toast.notify('此 AE 版本不支持' if UNSUPPORTED in message else '操作未完成',message,error=True);self.status.setText(message);self.status.setToolTip(message)
         # A failure while closing cancels a pending install too, so a later close never starts it unasked.
+        if self.close_after:self._stopping.clear()  # Do not automatically retry a failed exit restore.
         self.log.appendPlainText('操作未完成：'+message);self.close_after=False;self.pending_installer=None
         if hasattr(self,'assistant'):self.assistant.job_failed()
         if self.pages.currentIndex()!=SETTINGS:self.unread+=1;self.update_nav()
@@ -2323,6 +2324,7 @@ class Window(QMainWindow):
         except Exception as error:result.setdefault('restoreErrors',[]).append('效果分类恢复失败：'+str(error))
         if self.close_after:
             if result.get('restoreErrors'):raise RuntimeError('部分原名未恢复，记录已保留：'+'；'.join(result['restoreErrors']))
+            if result.get('parameterResult',{}).get('pending'):raise RuntimeError('仍有未加载的参数标签待恢复，请返回原工程恢复后退出，或取消退出前恢复')
             if result.get('instanceResult',{}).get('pending'):raise RuntimeError('其他工程或已移动效果仍有实例标题恢复记录；请返回原工程恢复后退出，或取消退出前恢复')
             if result.get('popupResult',{}).get('pending'):raise RuntimeError('其他工程仍有下拉选项恢复记录；请返回原工程恢复后退出，或取消退出前恢复')
         return result

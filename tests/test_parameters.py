@@ -156,6 +156,53 @@ class ParameterTests(unittest.TestCase):
         with patch.object(names,'run_native',side_effect=TimeoutError('timeout')):
             with self.assertRaises(TimeoutError):self.session.apply({self.key:'滴落率'})
         self.assertEqual(self.session.journal()['entries'][self.key]['original'],'Drip Rate')
+    def test_probe_error_or_missed_live_pid_cannot_erase_journal(self):
+        self.session.apply({self.key:'滴落率'});before=self.session.path.read_bytes()
+        for probe in ({'error':'missing'},{'processes':[]},{'processes':None}):
+            with patch.object(runtime,'native_probe',return_value=probe),patch('host_identity.running_pids',return_value={3}):
+                with self.assertRaises(RuntimeError):self.session.restore()
+                self.assertEqual(self.session.path.read_bytes(),before)
+        with patch.object(runtime,'native_probe',return_value={'processes':[]}),patch('host_identity.running_pids',return_value=set()):
+            self.assertTrue(self.session.restore()['oldProcessEnded'])
+    def test_other_live_pid_blocks_apply(self):
+        self.session.apply({self.key:'滴落率'});before=self.session.path.read_bytes()
+        self.process.pid=99
+        with patch('host_identity.running_pids',return_value={3,99}),self.assertRaises(RuntimeError):
+            self.session.apply({self.key:'速度'})
+        self.assertEqual(self.session.path.read_bytes(),before)
+    def test_failed_retries_restore_partially_changed_instances(self):
+        self.session.apply({self.key:'滴落率'})
+        with patch.object(names,'run_native',return_value={'error':'timeout'}):
+            for label in ('下落速度','新译名','再次修改'):
+                with self.assertRaises(RuntimeError):self.session.apply({self.key:label})
+        self.rows[1].update(name='下落速度',pfName='下落速度')
+        self.assertEqual(self.session.restore()['pending'],0)
+        self.assertEqual({r['name'] for r in self.rows},{'Drip Rate'})
+    def test_unrelated_success_preserves_legacy_previous(self):
+        self.session.apply({self.key:'滴落率'})
+        j=self.session.journal();j['entries'][self.key].update(previous='滴落率',applied='下落速度')
+        names._save(self.session.path,j)
+        other=names.identity('CC Drizzle','CC Drizzle-0002')
+        self.rows.append(dict(self.rows[0],id=other,address=3000,name='Time',pfName='Time'))
+        self.session.apply({other:'时间'})
+        self.assertEqual(self.session.journal()['entries'][self.key]['previous'],'滴落率')
+        self.assertEqual(self.session.restore()['restored'],2)
+    def test_retries_do_not_allow_unknown_external_changes(self):
+        self.session.apply({self.key:'滴落率'})
+        with patch.object(names,'run_native',return_value={'error':'timeout'}),self.assertRaises(RuntimeError):
+            self.session.apply({self.key:'降雨量'})
+        self.rows[0]['pfName']='Foreign'
+        with self.assertRaisesRegex(RuntimeError,'外部修改'):self.session.restore()
+    def test_bcc_missing_history_repairs_only_old_utf8_metadata(self):
+        k=names.identity('BCC3Glow','BCC3Glow-0851')
+        self.catalog.profile=SimpleNamespace(version='27.0.0.78',encoding='utf8',native_dynamic=True)
+        for r in self.rows:r.update(id=k,effectMatchName='BCC3Glow',name='发光通道',pfName='发光通道',pfAnsi=True)
+        with patch.object(names.C.windll.kernel32,'GetACP',return_value=936):
+            self.assertEqual(self.session.apply({k:'发光通道'})['unchanged'],1)
+            for r in self.rows:r['pfAnsi']=False
+            self.assertEqual(self.session.apply({k:'发光通道'})['changed'],2)
+            self.assertTrue(all(op['afterPf']=='\x01发光通道' and op['after']=='发光通道' for op in self.calls[0]))
+            self.assertEqual(self.session.journal()['entries'][k]['originalPf'],'发光通道')
     def test_bad_journal_is_preserved(self):
         for value in ('{broken','[]',json.dumps({'schemaVersion':True,'entries':{}}),json.dumps({'schemaVersion':1,'entries':{'bad':{}}})):
             self.session.path.write_text(value,encoding='utf8')

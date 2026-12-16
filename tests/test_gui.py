@@ -53,6 +53,12 @@ class GuiCase(unittest.TestCase):
 
 class GuiMappingTests(GuiCase):
     """Rows are matched to effects by internal identity, whatever the table sort order."""
+    def test_pending_parameters_cancel_exit_and_do_not_loop(self):
+        w=self.window;w.close_after=True;w._stopping.set()
+        with patch.object(w,'restore_effect_names',return_value={}),patch.object(w.parameter_session,'restore',return_value={'pending':1}),patch.object(w.popup_session,'restore',return_value={}),patch.object(w.category_session,'restore',return_value={}):
+            with self.assertRaisesRegex(RuntimeError,'参数标签待恢复') as caught:w.restore_names(None)
+            w.error(str(caught.exception))
+        self.assertFalse(w.close_after);self.assertFalse(w._stopping.is_set())
     def test_selection_follows_identity_after_sorting(self):
         for column,order in ((0,Qt.SortOrder.DescendingOrder),(4,Qt.SortOrder.AscendingOrder),(3,Qt.SortOrder.DescendingOrder)):
             self.table.sortItems(column,order)
